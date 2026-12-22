@@ -1,0 +1,15 @@
+node_modules/
+.sandbox/
+*.log
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+account.json
+config.json
+oauth-sessions.json
+oauth-discovery.json
+credman-devices.json
+_research/
+mine/
