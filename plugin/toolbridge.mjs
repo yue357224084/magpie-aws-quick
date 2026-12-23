@@ -241,14 +241,29 @@ const PROMISES_EN = /(?:^|[。！？!?；;.\n,，])\s*\b(?:I(?:'ll| will| am goi
 const PROMISES_EN_BARE = /^(?:okay|ok|sure|alright)[,.\s-]*\b(?:I(?:'ll| will| am going to|'m going to)|Let me)\s+(?:first\s+|quickly\s+|just\s+)?(?:read|check|look|inspect|open|search|grep|scan|explore|run|execute|test)\b/i
 const PROMISE_LENGTH = 500
 const PROMISE_BLOCK = /(?:^|\n)\s*(?:[-*•]|\d+[.)、]|#{1,6}\s)/
-const PROMISE_DONE = /(?:已经|已)(?:确认|完成|检查|查看|读取|修复|解决|发现|验证|核对|处理|通过|写入|修改)|(?:检查|查看|读取|修复|修改|确认|处理|执行|运行)了|没有问题|一切正常/i
+const PROMISE_DONE = /(?:已经|已)(?:确认|完成|检查|查看|读取|修复|解决|发现|验证|核对|处理|通过|写入|修改)|(?:检查|查看|读取|修复|修改|确认|处理|执行|运行)了|已完成|(?:确认|检查)(?:过)?(?:了)?(?:没有问题|一切正常)(?![后然])|\b(?:have|has|had|already|'ve)\s+(?:checked|read|reviewed|inspected|looked|examined|opened|ran|tested|searched|found|confirmed|verified|completed|finished)\b|\b(?:found|checked|verified|confirmed|completed|finished)\b[^.\n]*\b(?:no issues?|works?|done)\b/i
+const PROMISE_EXAMPLE = /(?:示例|举例|例如|引用|如下|example|for example|e\.g\.|quote|following)[\s\S]*[:：]\s*$/i
+
+function finalSentence(text) {
+  const clean = text.trim().replace(/[。！？.!?\s]+$/u, "")
+  let cut = 0
+  for (const m of clean.matchAll(/[。！？!?\n]|\.(?=\s)/g)) cut = m.index + m[0].length
+  return { before: clean.slice(0, cut), sentence: clean.slice(cut).trim() }
+}
 
 export function promisesToolUse(text) {
   const t = String(text ?? "").trim()
   if (!t || t.length > PROMISE_LENGTH || refusesTools(t)) return false
-  if (/[?？]\s*$/.test(t) || /[\r\n]/.test(t) || PROMISE_BLOCK.test(t) || t.includes("```")) return false
-  if (PROMISE_DONE.test(t)) return false
-  return PROMISES_CN.test(t) || PROMISES_CN_BARE.test(t) || PROMISES_EN.test(t) || PROMISES_EN_BARE.test(t)
+  if (/[?？]\s*$/.test(t) || PROMISE_BLOCK.test(t) || t.includes("```")) return false
+  const { before, sentence } = finalSentence(t)
+  if (!sentence || PROMISE_EXAMPLE.test(before)) return false
+  for (const re of [PROMISES_CN, PROMISES_CN_BARE, PROMISES_EN, PROMISES_EN_BARE]) {
+    const match = re.exec(sentence)
+    if (!match) continue
+    if (PROMISE_DONE.test(sentence.slice(match.index + match[0].length))) continue
+    return true
+  }
+  return false
 }
 
 // On a long thread Amazon Quick may no longer show the model the tool
@@ -408,21 +423,69 @@ function repairedLeading(body) {
   return value === undefined ? null : { value, end: body.length }
 }
 
-// Only restart on a marker outside strings. A marker in file contents or an
-// unfinished argument string is data. Keep strict JSON string tracking here:
-// treating an unescaped quote inside an open string as a closer would let an
-// embedded JSON snippet expose the rest of the argument as executable text.
-function lastOutsideMarker(body, open) {
-  let quoted = false
-  let escaped = false
-  let last = -1
-  for (let i = 0; i < body.length; i++) {
-    if (!quoted && body.startsWith(open, i)) last = i
-    if (escaped) escaped = false
-    else if (quoted && body[i] === "\\") escaped = true
-    else if (body[i] === '"') quoted = !quoted
+// A nested marker is a restart only when the text before it is a syntactically
+// valid, still-open JSON draft (for example {"name":"unfinished",). Any
+// unescaped prose quote or embedded JSON example makes the draft invalid here,
+// so a marker inside an unfinished argument string is never exposed.
+function openJsonDraftPrefix(text) {
+  let i = 0
+  let last = ""
+  const stack = []
+  const parseString = () => {
+    if (text[i] !== '"') return false
+    i++
+    while (i < text.length) {
+      const ch = text[i++]
+      if (ch === "\\") {
+        if (i >= text.length) return false
+        i++
+        continue
+      }
+      if (ch === '"') return true
+      if (ch === "\n" || ch === "\r") return false
+    }
+    return false
   }
-  return last
+  while (i < text.length) {
+    const ch = text[i]
+    if (/\s/.test(ch)) { i++; continue }
+    if (ch === '"') {
+      if (!parseString()) return false
+      last = "atom"
+      continue
+    }
+    if (ch === "{" || ch === "[") { stack.push(ch === "{" ? "}" : "]"); last = ch; i++; continue }
+    if (ch === "}" || ch === "]") { if (stack.pop() !== ch) return false; last = ch; i++; continue }
+    if (ch === ":" || ch === ",") { last = ch; i++; continue }
+    const rest = text.slice(i)
+    const num = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(rest)
+    if (num) { i += num[0].length; last = "atom"; continue }
+    const lit = /^(?:true|false|null)\b/.exec(rest)
+    if (lit) { i += lit[0].length; last = "atom"; continue }
+    return false
+  }
+  return stack.length > 0 && "{[,:".includes(last)
+}
+
+function nestedMarker(body, open) {
+  let at = body.indexOf(open)
+  while (at >= 0) {
+    if (openJsonDraftPrefix(body.slice(0, at))) return at
+    at = body.indexOf(open, at + open.length)
+  }
+  return -1
+}
+
+// A complete JSON envelope before a close tag settles where the call ends,
+// skipping literal close tags that sit inside argument prose.
+function resolvedClose(rest, from, close) {
+  let at = rest.indexOf(close, from)
+  while (at >= 0) {
+    const envelopes = parseEnvelopes(rest.slice(from, at))
+    if (envelopes.length) return { end: at, envelopes }
+    at = rest.indexOf(close, at + close.length)
+  }
+  return null
 }
 
 function closingMarker(text, close, from) {
@@ -582,13 +645,15 @@ function markerCalls(text, allowed, open, close, schemas, prefix = "") {
       rest = rest.slice(start + open.length)
       continue
     }
-    let end = closingMarker(rest, close, start + open.length)
+    const openEnd = start + open.length
+    const resolved = resolvedClose(rest, openEnd, close)
+    let end = resolved ? resolved.end : closingMarker(rest, close, openEnd)
     if (end < 0) {
       // the closing marker is missing, as when the reply ran out of room:
       // a whole call before it still counts
-      let body = rest.slice(start + open.length)
+      let body = rest.slice(openEnd)
       let found = leadingJson(body) ?? repairedLeading(body)
-      const nested = lastOutsideMarker(body, open)
+      const nested = nestedMarker(body, open)
       if (!found && nested >= 0) {
         body = body.slice(nested + open.length)
         found = leadingJson(body) ?? repairedLeading(body)
@@ -604,8 +669,8 @@ function markerCalls(text, allowed, open, close, schemas, prefix = "") {
         // still parse as one whole envelope. This bounded fallback never walks
         // into the payload looking for nested markers; if it fails, the rest
         // stays text so later markers inside an unfinished string can't run.
-        const literalEnd = rest.indexOf(close, start + open.length)
-        const slice = literalEnd >= 0 ? rest.slice(start + open.length, literalEnd) : ""
+        const literalEnd = rest.indexOf(close, openEnd)
+        const slice = literalEnd >= 0 ? rest.slice(openEnd, literalEnd) : ""
         const parsed = literalEnd >= 0 ? repliesFrom(parseEnvelopes(slice), allowed, schemas) : []
         if (parsed.length) {
           clean += rest.slice(0, start)
@@ -624,14 +689,18 @@ function markerCalls(text, allowed, open, close, schemas, prefix = "") {
       break
     }
     clean += rest.slice(0, start)
-    const payload = rest.slice(start + open.length, end)
-    let calls = repliesFrom(parseEnvelopes(payload), allowed, schemas)
-    const nested = lastOutsideMarker(payload, open)
+    const payload = rest.slice(openEnd, end)
+    let calls = repliesFrom(resolved ? resolved.envelopes : parseEnvelopes(payload), allowed, schemas)
+    const nested = calls.length ? -1 : nestedMarker(payload, open)
     if (!calls.length && nested >= 0) calls = repliesFrom(parseEnvelopes(payload.slice(nested + open.length)), allowed, schemas)
     if (!calls.length) {
-      const literalEnd = rest.indexOf(close, start + open.length)
+      const literalEnd = rest.indexOf(close, openEnd)
       if (literalEnd >= 0 && literalEnd < end) end = literalEnd
       clean += rest.slice(start, end + close.length)
+      if (!resolved && payload.includes(open)) {
+        rest = rest.slice(end + close.length)
+        break
+      }
     }
     replies.push(...calls)
     rest = rest.slice(end + close.length)
