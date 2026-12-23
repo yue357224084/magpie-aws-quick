@@ -121,6 +121,11 @@ describe("bounded tool envelope repair", () => {
       // Filler cannot hide ordinary prose or a marker inside an unfinished string
       const prose = `<client_tool_call>${draft}</parameter>} trailing text <client_tool_call>${json}</client_tool_call>`
       expect(parseClientToolCalls(prose, allowed).replies).toEqual([])
+      // A double-escaped draft with only a short filler run stays rejected
+      if (draft.includes('\\"')) {
+        const short = `<client_tool_call>${draft}</parameter>}</parameter>}<client_tool_call>${json}</client_tool_call>`
+        expect(parseClientToolCalls(short, allowed).replies).toEqual([])
+      }
     }
   })
 
