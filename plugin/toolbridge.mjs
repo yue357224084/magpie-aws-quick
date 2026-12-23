@@ -241,8 +241,9 @@ const PROMISES_EN = /(?:^|[。！？!?；;.\n,，])\s*\b(?:I(?:'ll| will| am goi
 const PROMISES_EN_BARE = /^(?:okay|ok|sure|alright)[,.\s-]*\b(?:I(?:'ll| will| am going to|'m going to)|Let me)\s+(?:first\s+|quickly\s+|just\s+)?(?:read|check|look|inspect|open|search|grep|scan|explore|run|execute|test)\b/i
 const PROMISE_LENGTH = 500
 const PROMISE_BLOCK = /(?:^|\n)\s*(?:[-*•]|\d+[.)、]|#{1,6}\s)/
-const PROMISE_DONE = /(?:已经|已)(?:确认|完成|检查|查看|读取|修复|解决|发现|验证|核对|处理|通过|写入|修改)|(?:检查|查看|读取|修复|修改|确认|处理|执行|运行)了|已完成|(?:确认|检查)(?:过)?(?:了)?(?:没有问题|一切正常)(?![后然])|\b(?:have|has|had|already|'ve)\s+(?:checked|read|reviewed|inspected|looked|examined|opened|ran|tested|searched|found|confirmed|verified|completed|finished)\b|\b(?:found|checked|verified|confirmed|completed|finished)\b[^.\n]*\b(?:no issues?|works?|done)\b/i
-const PROMISE_EXAMPLE = /(?:示例|举例|例如|引用|如下|example|for example|e\.g\.|quote|following)[\s\S]*[:：]\s*$/i
+const PROMISE_DONE = /(?:已经|已)(?:确认|完成|检查|查看|读取|修复|解决|发现|验证|核对|处理|通过|写入|修改)|(?:检查|查看|读取|修复|修改|确认|处理|执行|运行)了|已完成|(?:确认|检查)(?:过)?(?:了)?(?:没有问题|一切正常)(?![后然])|(?:没有问题|一切正常)(?=$)|可以结束了?|到此结束了?|\b(?:have|has|had|already|'ve)\s+(?:checked|read|reviewed|inspected|looked|examined|opened|ran|tested|searched|found|confirmed|verified|completed|finished)\b|\b(?:found|checked|verified|confirmed|completed|finished)\b[^.\n]*\b(?:no issues?|works?|done)\b/i
+const PROMISE_EXAMPLE = /(?:示例|举例|例子|例如|引用|如下|example|for example|e\.g\.|quote|following)/i
+const PROMISE_RES = [PROMISES_CN, PROMISES_CN_BARE, PROMISES_EN, PROMISES_EN_BARE].map((re) => new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g"))
 
 function finalSentence(text) {
   const clean = text.trim().replace(/[。！？.!?\s]+$/u, "")
@@ -257,11 +258,11 @@ export function promisesToolUse(text) {
   if (/[?？]\s*$/.test(t) || PROMISE_BLOCK.test(t) || t.includes("```")) return false
   const { before, sentence } = finalSentence(t)
   if (!sentence || PROMISE_EXAMPLE.test(before)) return false
-  for (const re of [PROMISES_CN, PROMISES_CN_BARE, PROMISES_EN, PROMISES_EN_BARE]) {
-    const match = re.exec(sentence)
-    if (!match) continue
-    if (PROMISE_DONE.test(sentence.slice(match.index + match[0].length))) continue
-    return true
+  for (const re of PROMISE_RES) {
+    for (const match of sentence.matchAll(re)) {
+      if (PROMISE_DONE.test(sentence.slice(match.index + match[0].length))) continue
+      return true
+    }
   }
   return false
 }
@@ -429,7 +430,8 @@ function repairedLeading(body) {
 // so a marker inside an unfinished argument string is never exposed.
 function openJsonDraftPrefix(text) {
   let i = 0
-  let last = ""
+  let expect = "value"
+  let saw = false
   const stack = []
   const parseString = () => {
     if (text[i] !== '"') return false
@@ -446,25 +448,86 @@ function openJsonDraftPrefix(text) {
     }
     return false
   }
+  const valueDone = () => {
+    saw = true
+    if (stack.length) stack.at(-1).filled = true
+    expect = stack.length ? "commaOrEnd" : "done"
+  }
   while (i < text.length) {
     const ch = text[i]
     if (/\s/.test(ch)) { i++; continue }
-    if (ch === '"') {
+    if (expect === "key") {
+      const top = stack.at(-1)
+      if (ch === "}") {
+        if (!top || top.close !== "}" || top.filled) return false
+        stack.pop()
+        i++
+        saw = true
+        expect = stack.length ? "commaOrEnd" : "done"
+        continue
+      }
+      if (ch !== '"' || !top) return false
       if (!parseString()) return false
-      last = "atom"
+      top.filled = true
+      saw = true
+      expect = "colon"
       continue
     }
-    if (ch === "{" || ch === "[") { stack.push(ch === "{" ? "}" : "]"); last = ch; i++; continue }
-    if (ch === "}" || ch === "]") { if (stack.pop() !== ch) return false; last = ch; i++; continue }
-    if (ch === ":" || ch === ",") { last = ch; i++; continue }
-    const rest = text.slice(i)
-    const num = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(rest)
-    if (num) { i += num[0].length; last = "atom"; continue }
-    const lit = /^(?:true|false|null)\b/.exec(rest)
-    if (lit) { i += lit[0].length; last = "atom"; continue }
+    if (expect === "colon") {
+      if (ch !== ":") return false
+      i++
+      expect = "value"
+      continue
+    }
+    if (expect === "value") {
+      const top = stack.at(-1)
+      if (ch === "]") {
+        if (!top || top.close !== "]" || top.filled) return false
+        stack.pop()
+        i++
+        saw = true
+        expect = stack.length ? "commaOrEnd" : "done"
+        continue
+      }
+      if (ch === "{" || ch === "[") {
+        stack.push({ close: ch === "{" ? "}" : "]", filled: false })
+        i++
+        saw = true
+        expect = ch === "{" ? "key" : "value"
+        continue
+      }
+      if (ch === '"') {
+        if (!parseString()) return false
+        valueDone()
+        continue
+      }
+      const rest = text.slice(i)
+      const num = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(rest)
+      if (num) { i += num[0].length; valueDone(); continue }
+      const lit = /^(?:true|false|null)(?![A-Za-z])/.exec(rest)
+      if (lit) { i += lit[0].length; valueDone(); continue }
+      return false
+    }
+    if (expect === "commaOrEnd") {
+      const top = stack.at(-1)
+      if (ch === ",") {
+        if (!top) return false
+        i++
+        expect = top.close === "}" ? "key" : "value"
+        continue
+      }
+      if (ch === "}" || ch === "]") {
+        if (!top || top.close !== ch || !top.filled) return false
+        stack.pop()
+        i++
+        expect = stack.length ? "commaOrEnd" : "done"
+        continue
+      }
+      return false
+    }
     return false
   }
-  return stack.length > 0 && "{[,:".includes(last)
+  return saw && stack.length > 0 && (expect === "key" || expect === "value")
 }
 
 function nestedMarker(body, open) {
@@ -665,20 +728,10 @@ function markerCalls(text, allowed, open, close, schemas, prefix = "") {
         const tail = body.slice(found.end)
         rest = tail.trim() && close.startsWith(tail.trim()) ? "" : tail
       } else {
-        // A quote count that hid the close tag (odd unescaped prose quote) may
-        // still parse as one whole envelope. This bounded fallback never walks
-        // into the payload looking for nested markers; if it fails, the rest
-        // stays text so later markers inside an unfinished string can't run.
+        // resolvedClose() already tried every close tag, so what remains is
+        // either an unterminated draft or a bad marker with an explicit end.
         const literalEnd = rest.indexOf(close, openEnd)
-        const slice = literalEnd >= 0 ? rest.slice(openEnd, literalEnd) : ""
-        const parsed = literalEnd >= 0 ? repliesFrom(parseEnvelopes(slice), allowed, schemas) : []
-        if (parsed.length) {
-          clean += rest.slice(0, start)
-          replies.push(...parsed)
-          rest = rest.slice(literalEnd + close.length)
-          continue
-        }
-        if (literalEnd >= 0 && !slice.includes(open)) {
+        if (literalEnd >= 0 && !rest.slice(openEnd, literalEnd).includes(open)) {
           // An explicitly ended malformed marker with no nested opener does
           // not swallow an independent call after it.
           clean += rest.slice(0, literalEnd + close.length)
