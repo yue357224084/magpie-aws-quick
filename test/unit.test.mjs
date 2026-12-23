@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { rejects } from "node:assert/strict"
 import { _internal } from "../index.mjs"
 import * as files from "../plugin/files.mjs"
 
@@ -145,9 +146,9 @@ describe("tool bridge", () => {
     expect(shown.join("")).toBe("Here. ")
   })
 
-  test("bare and fenced JSON are accepted", () => {
+  test("bare JSON is accepted, fenced JSON is only an example", () => {
     expect(toolbridge.parseClientToolCalls('{"name":"get_weather","arguments":{}}', allowed).replies).toHaveLength(1)
-    expect(toolbridge.parseClientToolCalls('```json\n{"tool_calls":[{"name":"get_weather"}]}\n```', allowed).replies[0].arguments).toBe("{}")
+    expect(toolbridge.parseClientToolCalls('```json\n{"tool_calls":[{"name":"get_weather"}]}\n```', allowed).replies).toEqual([])
   })
 
   test("the prompt states the tool choice", () => {
@@ -494,7 +495,7 @@ describe("requests", () => {
 
   test("the device id sent is the account's, an outpost_id set by hand, or none", () => {
     const id = "0b9d4c1e-6a55-4f0e-9d0a-3c1f2e4a5b6c"
-    const account = { idToken: "x", wsHost: "h", quickProvider: "social", deviceId: id }
+    const account = { idToken: "x", wsHost: "cell001.dp.appintegrations.us-east-1.prod.plato.ai.aws.dev", quickProvider: "social", deviceId: id }
     const sent = (auth, options) => _internal.upstream.sessionFromAuth(auth, settings(options)).outpostId
     expect(sent(account, {})).toBe(id)
     expect(sent(account, { outpost_id: "mine" })).toBe("mine")
@@ -688,7 +689,7 @@ describe("fitting a message", () => {
     const body = { model: "smart", messages: [...(system ? [{ role: "system", content: (ch + '\n"q" ').repeat(system / 6) }] : []), { role: "user", content: ch.repeat(user) }] }
     if (tools) body.tools = Array.from({ length: tools }, (_, i) => tool(i))
     const turn = prepare(body, cfg, "t")
-    const session = _internal.upstream.sessionFromAuth({ idToken: "x", wsHost: "h", quickProvider: provider }, cfg)
+    const session = _internal.upstream.sessionFromAuth({ idToken: "x", wsHost: "cell001.dp.appintegrations.us-east-1.prod.plato.ai.aws.dev", quickProvider: provider }, cfg)
     const out = await _internal.compose(turn, {
       auth: {},
       cfg,
@@ -810,14 +811,14 @@ describe("files a conversation carries", () => {
     let fetched = 0
     const fetch = async () => (fetched++, served(PNG))
     for (const url of ["file:///etc/passwd", "ftp://img.example/a.png", "http://localhost/a.png", "http://app.localhost/a.png", "http://127.0.0.1/a.png", "http://[::1]/a.png", "http://169.254.169.254/latest", "http://inside.example/a.png", "http://both.example/a.png"])
-      await expect(files.download(url, { resolve, fetch })).rejects.toThrow()
+      await rejects(files.download(url, { resolve, fetch }))
     expect(fetched).toBe(0)
   })
 
   test("a redirect is checked again before it is followed", async () => {
     const asked = []
     const fetch = async (url) => (asked.push(String(url)), String(url).includes("img.example") ? new Response(null, { status: 302, headers: { location: "http://169.254.169.254/latest/meta-data" } }) : served(PNG))
-    await expect(files.download("https://img.example/a", { resolve, fetch })).rejects.toThrow(/network/)
+    await rejects(files.download("https://img.example/a", { resolve, fetch }), /network/)
     expect(asked).toEqual(["https://img.example/a"])
     const ok = async (url) => (String(url).includes("/a") ? new Response(null, { status: 301, headers: { location: "/b.png" } }) : served(PNG))
     expect((await files.download("https://img.example/a", { resolve, fetch: ok })).mimeType).toBe("image/png")
@@ -826,12 +827,12 @@ describe("files a conversation carries", () => {
   test("more than 10 MB, or something that is not an image, is not taken", async () => {
     const big = new Uint8Array(files.REMOTE_MAX_BYTES + 1)
     big.set(PNG)
-    await expect(files.download("https://img.example/a", { resolve, fetch: async () => served(big) })).rejects.toThrow(/10 MB/)
+    await rejects(files.download("https://img.example/a", { resolve, fetch: async () => served(big) }), /10 MB/)
     const unsized = () => new Response(new ReadableStream({ start: (c) => (c.enqueue(big), c.close()) }), { headers: { "content-type": "image/png" } })
-    await expect(files.download("https://img.example/a", { resolve, fetch: async () => unsized() })).rejects.toThrow(/10 MB/)
-    await expect(files.download("https://img.example/a", { resolve, fetch: async () => served("<html>", { "content-type": "text/html" }) })).rejects.toThrow(/attached/)
-    await expect(files.download("https://img.example/a", { resolve, fetch: async () => served(PDF), accept: files.isImage })).rejects.toThrow(/attached/)
-    await expect(files.download("https://img.example/a", { resolve, fetch: async () => served("", {}, 404) })).rejects.toThrow(/404/)
+    await rejects(files.download("https://img.example/a", { resolve, fetch: async () => unsized() }), /10 MB/)
+    await rejects(files.download("https://img.example/a", { resolve, fetch: async () => served("<html>", { "content-type": "text/html" }) }), /attached/)
+    await rejects(files.download("https://img.example/a", { resolve, fetch: async () => served(PDF), accept: files.isImage }), /attached/)
+    await rejects(files.download("https://img.example/a", { resolve, fetch: async () => served("", {}, 404) }), /404/)
   })
 
   describe("in what is sent", () => {
@@ -839,7 +840,7 @@ describe("files a conversation carries", () => {
     const uploaded = []
     const send = (provider, content, download) => {
       const turn = prepare({ model: "smart", messages: [{ role: "user", content }] }, cfg, "t")
-      const session = _internal.upstream.sessionFromAuth({ idToken: "x", wsHost: "h", quickProvider: provider }, cfg)
+      const session = _internal.upstream.sessionFromAuth({ idToken: "x", wsHost: "cell001.dp.appintegrations.us-east-1.prod.plato.ai.aws.dev", quickProvider: provider }, cfg)
       return _internal.compose(turn, {
         auth: {},
         cfg,

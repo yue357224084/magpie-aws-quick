@@ -76,7 +76,7 @@ export function eventStreamEncode(headers, payload) {
 }
 
 function decodeEventHeaders(b) {
-  const out = {}
+  const out = Object.create(null)
   const view = new DataView(b.buffer, b.byteOffset, b.byteLength)
   let i = 0
   const need = (n, what) => {
@@ -149,6 +149,8 @@ export function eventStreamDecodeAll(data) {
     const total = view.getUint32(pos)
     if (total < 16 || total > 16 * 1024 * 1024) throw new Error(`invalid event-stream frame length ${total}`)
     if (pos + total > buf.length) break
+    if (view.getUint32(pos + 8) !== crc32(buf.subarray(pos, pos + 8))) throw new Error("invalid event-stream prelude CRC32")
+    if (view.getUint32(pos + total - 4) !== crc32(buf.subarray(pos, pos + total - 4))) throw new Error("invalid event-stream message CRC32")
     const headersLen = view.getUint32(pos + 4)
     const hstart = pos + 12
     const hend = hstart + headersLen
@@ -226,7 +228,8 @@ function halfToFloat(h) {
   return sign * 2 ** (exp - 15) * (1 + frac / 1024)
 }
 
-function cborDecodeAt(data, view, start) {
+function cborDecodeAt(data, view, start, depth = 0) {
+  if (depth > 64) throw new Error("CBOR nesting depth exceeds 64")
   let i = start
   if (i >= data.length) throw new Error("truncated CBOR")
   const initial = data[i++]
@@ -269,17 +272,17 @@ function cborDecodeAt(data, view, start) {
     case 4: {
       const arr = []
       for (let k = 0; k < n; k++) {
-        const [item, next] = cborDecodeAt(data, view, i)
+        const [item, next] = cborDecodeAt(data, view, i, depth + 1)
         arr.push(item)
         i = next
       }
       return [arr, i]
     }
     case 5: {
-      const map = {}
+      const map = Object.create(null)
       for (let k = 0; k < n; k++) {
-        const [key, afterKey] = cborDecodeAt(data, view, i)
-        const [val, afterVal] = cborDecodeAt(data, view, afterKey)
+        const [key, afterKey] = cborDecodeAt(data, view, i, depth + 1)
+        const [val, afterVal] = cborDecodeAt(data, view, afterKey, depth + 1)
         map[key instanceof Uint8Array ? decoder.decode(key) : String(key)] = val
         i = afterVal
       }
@@ -287,7 +290,7 @@ function cborDecodeAt(data, view, start) {
     }
     case 6:
       // Tag: decode the tagged value and ignore the tag itself.
-      return cborDecodeAt(data, view, i)
+      return cborDecodeAt(data, view, i, depth + 1)
     default:
       switch (info) {
         case 20:

@@ -3,6 +3,7 @@
 // tenant's cell.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { rejects } from "node:assert/strict"
 import net from "node:net"
 import { chatCompletions } from "../plugin/chat.mjs"
 import * as oauth from "../plugin/oauth.mjs"
@@ -96,7 +97,9 @@ beforeAll(() => {
     },
   })
   base = `http://127.0.0.1:${server.port}`
-  oauth.setEndpoints({ dataPlaneUrl: base })
+  // Every mock/proxy origin is explicit; production must not trust arbitrary
+  // cell hosts just because they arrived in a discovery response.
+  oauth.setEndpoints({ dataPlaneUrl: base, oidcBase: base.replace("127.0.0.1", "localhost"), discoveryUrl: `http://tenant.invalid:${server.port}` })
 })
 
 afterAll(() => { server.stop(true); oauth.setEndpoints() })
@@ -190,7 +193,7 @@ describe("an organization's tenant on the Gateway", () => {
     const real = globalThis.fetch
     globalThis.fetch = (url, init) => (String(url).endsWith("/user-info") ? Promise.resolve(new Response("unauthorized", { status: 401 })) : real(url, init))
     try {
-      await expect(flow.complete(new URL(granted.headers.get("location")).searchParams)).rejects.toThrow("user info failed: HTTP 401")
+      await rejects(flow.complete(new URL(granted.headers.get("location")).searchParams), /user info failed: HTTP 401/)
     } finally {
       globalThis.fetch = real
     }
@@ -217,14 +220,14 @@ describe("an organization's tenant on the Gateway", () => {
   })
 
   test("the Gateway's chat is given the access token, the App Integrations side the id_token", () => {
-    const bearer = (quickProvider) => dialInfo(sessionFromAuth({ quickProvider, access: "the-access", idToken: "the-id", wsHost: "h" }, {})).headers.Authorization
+    const bearer = (quickProvider) => dialInfo(sessionFromAuth({ quickProvider, access: "the-access", idToken: "the-id", wsHost: base }, {})).headers.Authorization
     expect(bearer("gateway")).toBe("Bearer the-access")
     expect(bearer("social_gateway")).toBe("Bearer the-access")
     expect(bearer("enterprise")).toBe("Bearer the-id")
     expect(bearer("social")).toBe("Bearer the-id")
     // with one of the two only, that one
-    expect(dialInfo(sessionFromAuth({ quickProvider: "gateway", idToken: "the-id", wsHost: "h" }, {})).headers.Authorization).toBe("Bearer the-id")
-    expect(dialInfo(sessionFromAuth({ quickProvider: "enterprise", access: "the-access", wsHost: "h" }, {})).headers.Authorization).toBe("Bearer the-access")
+    expect(dialInfo(sessionFromAuth({ quickProvider: "gateway", idToken: "the-id", wsHost: base }, {})).headers.Authorization).toBe("Bearer the-id")
+    expect(dialInfo(sessionFromAuth({ quickProvider: "enterprise", access: "the-access", wsHost: base }, {})).headers.Authorization).toBe("Bearer the-access")
   })
 
   test("a tenant that names no cell, or a cell that does not answer, is dialed itself", async () => {
@@ -240,7 +243,9 @@ describe("an organization's tenant on the Gateway", () => {
     state.dials.length = 0
     expect((await ask(account)).body.choices[0].message.content).toBe("pong")
     expect(state.dials).toEqual([`127.0.0.1:${server.port}`])
-    // the cell is asked for again the next time
+    // An untrusted cell is ignored (like an empty discovery). Clear the
+    // negative cache when deliberately changing the mock's discovery result.
+    qbs.forgetCell(account)
     state.cellHost = `ws://localhost:${server.port}`
     state.dials.length = 0
     await ask(account)

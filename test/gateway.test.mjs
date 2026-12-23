@@ -27,6 +27,7 @@ beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), "aqb-"))
   process.env.AWS_QUICK_BRIDGE_HOME = dir
   const options = { oidc_base: mock.url, discovery_url: mock.url + "/sn", data_plane_url: mock.url, callback_port: 0, request_timeout: "10s" }
+  oauth.setEndpoints({ oidcBase: mock.url, discoveryUrl: mock.url + "/sn", dataPlaneUrl: mock.url })
   account = new store.Account()
   running = await listen(createGateway({ apiKey: KEY, account, options }), { port: 0, host: "127.0.0.1" })
   base = `http://127.0.0.1:${running.port}`
@@ -43,9 +44,9 @@ beforeAll(async () => {
   store.saveAccount({ ...fields, type: "oauth" })
 })
 
-afterAll(() => {
+afterAll(async () => {
   running.close()
-  mock.stop()
+  await mock.stop()
   oauth.setEndpoints()
   rmSync(dir, { recursive: true, force: true })
   delete process.env.AWS_QUICK_BRIDGE_HOME
@@ -340,7 +341,7 @@ describe("the account", () => {
     store.saveAccount({ ...saved, refresh: "revoked", expires: Date.now() - 1000 })
     const expired = await call("/v1/messages", { model: "smart", max_tokens: 10, messages: [{ role: "user", content: "ping" }] })
     expect(expired.status).toBe(401)
-    expect((await expired.json()).error.message).toContain("magpie-aws-quick-bridge login")
+    expect((await expired.json()).error.message).toContain("bun bin/cli.mjs login")
     store.removeAccount()
     const none = await call("/v1/responses", { model: "smart", input: "ping" })
     expect(none.status).toBe(401)

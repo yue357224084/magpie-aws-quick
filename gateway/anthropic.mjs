@@ -8,7 +8,7 @@ import { eventStream, failure, textOf, turnEvents, turnResult } from "./sse.mjs"
 
 const TYPES = { 400: "invalid_request_error", 401: "authentication_error", 403: "permission_error", 404: "not_found_error", 413: "request_too_large", 429: "rate_limit_error", 529: "overloaded_error" }
 
-export const error = (status, message) => Response.json({ type: "error", error: { type: TYPES[status] ?? "api_error", message } }, { status })
+export const error = (status, message, code) => Response.json({ type: "error", error: { type: TYPES[status] ?? "api_error", message, ...(code ? { code } : {}) } }, { status })
 
 // Claude Code's billing line and its "You are Claude Code" opening are
 // taken care of where every caller's instructions are read (agentNeutral).
@@ -141,7 +141,7 @@ function parsed(args) {
 export async function fromChat(response, req) {
   if (!response.ok) {
     const f = await failure(response)
-    return error(f.status, f.message)
+    return error(f.status, f.message, f.code)
   }
   const id = "msg_" + randomUUID().replaceAll("-", "")
   const head = { id, type: "message", role: "assistant", model: req.model }
@@ -190,7 +190,8 @@ export async function fromChat(response, req) {
         send("content_block_delta", { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: JSON.stringify(parsed(event.call.arguments)) } })
       } else if (event.type === "error") {
         close()
-        return send("error", { type: "error", error: { type: "api_error", message: event.message } })
+        const type = event.code === "rate_limit_exceeded" ? "rate_limit_error" : ["content_filter", "invalid_request_error", "context_length_exceeded"].includes(event.code) ? "invalid_request_error" : "api_error"
+        return send("error", { type: "error", error: { type, code: event.code ?? "upstream_error", message: event.message } })
       } else if (event.type === "done") {
         close()
         send("message_delta", { type: "message_delta", delta: { stop_reason: calls ? "tool_use" : "end_turn", stop_sequence: null }, usage: usage(event.usage) })

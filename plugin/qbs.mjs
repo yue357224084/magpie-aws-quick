@@ -3,7 +3,7 @@
 
 import { createHash, randomUUID } from "node:crypto"
 import { isGatewayProvider } from "./wire.mjs"
-import { checkedEndpoint } from "./oauth.mjs"
+import { checkedEndpoint, checkedWebSocketEndpoint } from "./oauth.mjs"
 
 export class QbsError extends Error {
   constructor(message, status = 0) {
@@ -61,7 +61,10 @@ export async function cellHost(auth, signal) {
   try {
     const headers = { authorization: `Bearer ${auth.access}`, "x-amzn-qs-internal-trace-id": randomUUID() }
     const body = parsed(await call(`${tenant}/v1/discovery`, { headers }, signal ? AbortSignal.any([signal, wait]) : wait))
-    if (typeof body?.cellHost === "string") host = body.cellHost.trim()
+    if (typeof body?.cellHost === "string" && body.cellHost.trim()) {
+      checkedWebSocketEndpoint(body.cellHost.trim())
+      host = body.cellHost.trim()
+    }
   } catch {}
   if (signal?.aborted) return ""
   cells.set(tenant, { host, until: Date.now() + (host ? 60 : 5) * 60_000 })

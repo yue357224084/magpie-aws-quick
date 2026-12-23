@@ -245,7 +245,6 @@ const JSON_ESCAPE = /^(?:["\\/bfnrt]|u[0-9a-fA-F]{4})/
 export function leadingJson(text) {
   const start = text.search(/\S/)
   if (start < 0 || (text[start] !== "{" && text[start] !== "[")) return null
-  const raw = { "\n": "\\n", "\r": "\\r", "\t": "\\t" }
   let out = ""
   let depth = 0
   let inString = false
@@ -261,7 +260,7 @@ export function leadingJson(text) {
         }
         escaped = true
       } else if (ch === '"') inString = false
-      out += raw[ch] ?? ch
+      out += ch.charCodeAt(0) < 32 ? JSON.stringify(ch).slice(1, -1) : ch
       continue
     }
     out += ch
@@ -294,7 +293,6 @@ function envelopesOf(value) {
 const TRAILING_TAGS = /^(?:\s*<\/(?:parameter|invoke)>?)*\s*$/
 
 function repairJson(text) {
-  const raw = { "\n": "\\n", "\r": "\\r", "\t": "\\t" }
   let out = ""
   const stack = []
   let inString = false
@@ -311,7 +309,7 @@ function repairJson(text) {
         }
         escaped = true
       } else if (ch === '"') inString = false
-      out += raw[ch] ?? ch
+      out += ch.charCodeAt(0) < 32 ? JSON.stringify(ch).slice(1, -1) : ch
       continue
     }
     if (ch === "<") {
@@ -340,7 +338,7 @@ function repairJson(text) {
     }
   }
   if (inString || stack.length > 1) return undefined
-  out = out.trim()
+  out = out.trim().replace(/,\s*$/, "")
   if (!out) return undefined
   try { return JSON.parse(out + stack.join("")) } catch { return undefined }
 }
@@ -390,6 +388,58 @@ function inCodeFence(text, at) {
   }
   return !!fence
 }
+
+function pastToolPayload(text, at) {
+  if (text[at] !== "<") return at
+  for (const [open, close] of [[TOOL_OPEN, TOOL_CLOSE], [PLAIN_OPEN, PLAIN_CLOSE]]) {
+    if (!text.startsWith(open, at)) continue
+    const from = at + open.length
+    let end = closingMarker(text, close, from)
+    if (end < 0) end = text.indexOf(close, from)
+    if (end >= 0) return end + close.length
+    const json = leadingJson(text.slice(from))
+    return json ? from + json.end : text.length
+  }
+  const head = /^<((?:antml:)?(?:invoke|function_calls))(?=[\s>])[^>]*>/.exec(text.slice(at))
+  if (!head) return at
+  const close = new RegExp(`</${head[1]}\\s*>`, "g")
+  close.lastIndex = at + head[0].length
+  const end = close.exec(text)
+  return end ? end.index + end[0].length : text.length
+}
+
+function inInlineCode(text, at) {
+  let from = 0
+  let to = text.length
+  // Code spans cannot cross paragraphs or fenced blocks. Backticks inside a
+  // tool payload are argument data, not the end of a prose code span.
+  for (const m of text.matchAll(/\n[ \t\r]*\n|(?:^|\n)[ \t]*(?:`{3,}|~{3,})[^\n]*(?=\n|$)/g)) {
+    if (m.index + m[0].length <= at) from = m.index + m[0].length
+    else if (m.index > at) { to = m.index; break }
+  }
+  for (let i = from; i < to;) {
+    const after = pastToolPayload(text, i)
+    if (after > i) { i = after; continue }
+    if (text[i] !== "`") { i++; continue }
+    let width = 1
+    while (text[i + width] === "`") width++
+    let end = -1
+    for (let j = i + width; j < to;) {
+      const after = pastToolPayload(text, j)
+      if (after > j) { j = after; continue }
+      if (text[j] !== "`") { j++; continue }
+      let n = 1
+      while (text[j + n] === "`") n++
+      if (n === width) { end = j; break }
+      j += n
+    }
+    if (end >= 0 && at >= i && at < end + width) return true
+    i = end >= 0 ? end + width : i + width
+  }
+  return false
+}
+
+const inMarkdownCode = (text, at) => inCodeFence(text, at) || inInlineCode(text, at)
 
 // Coerces unambiguous stringified integers/booleans to match the tool's JSON
 // schema (recursing into objects, arrays and nullable anyOf/oneOf unions).
@@ -462,7 +512,7 @@ function markerCalls(text, allowed, open, close, schemas, prefix = "") {
   for (;;) {
     const start = rest.indexOf(open)
     if (start < 0) break
-    if (inCodeFence(prefix + clean + rest, prefix.length + clean.length + start)) {
+    if (inMarkdownCode(prefix + clean + rest, prefix.length + clean.length + start)) {
       clean += rest.slice(0, start + open.length)
       rest = rest.slice(start + open.length)
       continue
@@ -475,7 +525,7 @@ function markerCalls(text, allowed, open, close, schemas, prefix = "") {
       rest = rest.slice(start + open.length)
       continue
     }
-    const end = closingMarker(rest, close, start + open.length)
+    let end = closingMarker(rest, close, start + open.length)
     if (end < 0) {
       // the closing marker is missing, as when the reply ran out of room:
       // a whole call before it still counts
@@ -492,6 +542,15 @@ function markerCalls(text, allowed, open, close, schemas, prefix = "") {
         replies.push(...calls)
         const tail = body.slice(found.end)
         rest = tail.trim() && close.startsWith(tail.trim()) ? "" : tail
+      } else {
+        // Preserve a bad marker with an explicit terminator and keep scanning;
+        // never execute a nested marker inside its unfinished string.
+        const literalEnd = rest.indexOf(close, start + open.length)
+        if (literalEnd >= 0) {
+          clean += rest.slice(0, literalEnd + close.length)
+          rest = rest.slice(literalEnd + close.length)
+          continue
+        }
       }
       break
     }
@@ -500,6 +559,11 @@ function markerCalls(text, allowed, open, close, schemas, prefix = "") {
     let calls = repliesFrom(parseEnvelopes(payload), allowed, schemas)
     const nested = lastOutsideMarker(payload, open)
     if (!calls.length && nested >= 0) calls = repliesFrom(parseEnvelopes(payload.slice(nested + open.length)), allowed, schemas)
+    if (!calls.length) {
+      const literalEnd = rest.indexOf(close, start + open.length)
+      if (literalEnd >= 0 && literalEnd < end) end = literalEnd
+      clean += rest.slice(start, end + close.length)
+    }
     replies.push(...calls)
     rest = rest.slice(end + close.length)
   }
@@ -543,7 +607,7 @@ export function extractInvokeCalls(text, allowed, schemas, prefix = "") {
   if (!allowed?.size || !/<(?:antml:)?invoke\s/.test(text)) return { text, replies: [] }
   const replies = []
   const clean = text.replace(INVOKE, (whole, rawName, body, offset) => {
-    if (inCodeFence(prefix + text, prefix.length + offset)) return whole
+    if (inMarkdownCode(prefix + text, prefix.length + offset)) return whole
     const name = clientName(rawName.trim(), allowed)
     if (!allowed.has(name)) return whole
     const props = schemas?.get(name)?.properties ?? {}
@@ -567,13 +631,7 @@ function markedCalls(text, allowed, schemas, prefix = "") {
 export function extractBareToolCall(text, allowed, schemas) {
   if (!allowed?.size) return { text, replies: [] }
   let trimmed = text.trim()
-  if (trimmed.startsWith("```")) {
-    const nl = trimmed.indexOf("\n")
-    if (nl >= 0) {
-      trimmed = trimmed.slice(nl + 1).trim()
-      if (trimmed.endsWith("```")) trimmed = trimmed.slice(0, -3).trim()
-    }
-  }
+  if (trimmed.startsWith("`") || trimmed.startsWith("~~~")) return { text, replies: [] }
   if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return { text, replies: [] }
   const replies = repliesFrom(parseEnvelopes(trimmed), allowed, schemas)
   return replies.length ? { text: "", replies } : { text, replies: [] }
@@ -640,7 +698,7 @@ export class BridgeStream {
         }
       }
       if (at === Infinity) break
-      if (inCodeFence(this.history + this.pending, this.history.length + at)) {
+      if (inMarkdownCode(this.history + this.pending, this.history.length + at)) {
         const ready = this.pending.slice(0, at + opener.length)
         this.pending = this.pending.slice(at + opener.length)
         this.emit(ready)

@@ -3,6 +3,7 @@
 // desktop app.
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
+import { AsyncLocalStorage } from "node:async_hooks"
 
 export const GATEWAY_WS_PATH = "/ws/service/SpaceNeedleConversationService/operation/ChatBidirectionalStream"
 const ENTERPRISE_SCOPE = "openid profile email"
@@ -38,11 +39,18 @@ const ENTERPRISE_DISCOVERY = {
 // Endpoint overrides (plugin options oidc_base, discovery_url,
 // data_plane_url), for a private stage or a mock upstream in tests.
 const endpoints = { oidcBase: "", discoveryUrl: "", dataPlaneUrl: "" }
+const endpointScope = new AsyncLocalStorage()
+const endpointValues = (next = {}) => ({
+  oidcBase: String(next.oidcBase ?? "").replace(/\/+$/, ""),
+  discoveryUrl: String(next.discoveryUrl ?? ""),
+  dataPlaneUrl: String(next.dataPlaneUrl ?? "").replace(/\/+$/, ""),
+})
+const currentEndpoints = () => endpointScope.getStore() ?? endpoints
+
+export const withEndpoints = (next, run) => endpointScope.run(endpointValues(next), run)
 
 export function setEndpoints(next = {}) {
-  endpoints.oidcBase = String(next.oidcBase ?? "").replace(/\/+$/, "")
-  endpoints.discoveryUrl = String(next.discoveryUrl ?? "")
-  endpoints.dataPlaneUrl = String(next.dataPlaneUrl ?? "").replace(/\/+$/, "")
+  Object.assign(endpoints, endpointValues(next))
 }
 
 // Callback data cannot add a credential destination. Private/test origins
@@ -52,13 +60,35 @@ export function checkedEndpoint(endpoint) {
   try { url = new URL(endpoint) } catch { throw new Error("invalid Amazon Quick endpoint") }
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash)
     throw new Error("unsafe Amazon Quick endpoint")
-  const configured = Object.values(endpoints).some((value) => {
+  const configured = Object.values(currentEndpoints()).some((value) => {
     try { return new URL(value).origin === url.origin } catch { return false }
   })
-  const zones = ["amazonaws.com", "amazonaws.com.cn", "awsapps.com", "amazon.com", "aws.com", "aws.dev"]
-  const aws = zones.some((zone) => url.hostname === zone || url.hostname.endsWith("." + zone))
+  // AWS hosting domains are not credential destinations: S3, API Gateway
+  // and EC2 names can be controlled by customers. Allow Quick/OIDC only.
+  const region = "[a-z]{2}(?:-[a-z]+)+-\\d"
+  const aws = [
+    new RegExp(`^oidc\\.${region}\\.amazonaws\\.com(?:\\.cn)?$`),
+    new RegExp(`^[a-z0-9-]+\\.dp\\.appintegrations\\.${region}\\.(?:prod|beta|integ|dev)\\.plato\\.ai\\.aws\\.dev$`),
+    new RegExp(`^(?:${region}\\.)?quicksight\\.aws\\.amazon\\.com$`),
+    /^[a-z0-9.-]+\.enterprise\.quick\.aws\.(?:com|dev)$/,
+    /^[a-z0-9-]+\.awsapps\.com$/,
+    /^(?:quick\.aws\.com|devtest\.quicksuite\.aws\.dev)$/,
+    new RegExp(`^(?:${region}\\.)?spaceneedle-(?:alpha|beta)\\.amazon\\.com$`),
+  ].some((pattern) => pattern.test(url.hostname))
   if (!configured && !(aws && url.protocol === "https:" && !url.port))
     throw new Error(`untrusted Amazon Quick endpoint: ${url.hostname}`)
+  return url
+}
+
+export function checkedWebSocketEndpoint(endpoint) {
+  const value = String(endpoint)
+  const url = new URL(value.includes("://") ? value : "wss://" + value)
+  if (url.protocol === "https:") url.protocol = "wss:"
+  else if (url.protocol === "http:") url.protocol = "ws:"
+  if (!["ws:", "wss:"].includes(url.protocol)) throw new Error("unsafe Amazon Quick WebSocket endpoint")
+  const http = new URL(url)
+  http.protocol = url.protocol === "ws:" ? "http:" : "https:"
+  checkedEndpoint(http)
   return url
 }
 
@@ -75,13 +105,13 @@ export function normalizedStage(stage) {
 export const isEnterpriseDiscovery = (provider) => provider === "enterprise" || provider === "gateway"
 const isGateway = (provider) => provider === "gateway" || provider === "social_gateway"
 
-const dataPlane = (stage) => endpoints.dataPlaneUrl || SOCIAL_DATA_PLANE[stage] || SOCIAL_DATA_PLANE.prod
+const dataPlane = (stage) => currentEndpoints().dataPlaneUrl || SOCIAL_DATA_PLANE[stage] || SOCIAL_DATA_PLANE.prod
 const scopesFor = (stage) => SOCIAL_SCOPES[stage] ?? SOCIAL_SCOPES.prod
-const oidcEndpoint = (region) => endpoints.oidcBase || `https://oidc.${region}.amazonaws.com`
+const oidcEndpoint = (region) => currentEndpoints().oidcBase || `https://oidc.${region}.amazonaws.com`
 
 export function discoveryURL(provider, stage, region, nonce, port, appVersion) {
   const surface = encodeURIComponent(`desktop:${nonce}:${port}:${appVersion}`)
-  if (endpoints.discoveryUrl) return `${endpoints.discoveryUrl}?qwSurface=${surface}`
+  if (currentEndpoints().discoveryUrl) return `${currentEndpoints().discoveryUrl}?qwSurface=${surface}`
   if (isEnterpriseDiscovery(provider)) {
     let base = ENTERPRISE_DISCOVERY[stage] ?? ENTERPRISE_DISCOVERY.prod
     if (region && region !== "dynamic" && region !== "us-east-1") {
@@ -321,11 +351,8 @@ export function sessionFields(base, tokens, info) {
   let tenant = String(base.tenantUrl ?? "").trim() || dataPlane(base.stage)
   tenant = tenant.replace(/\/+$/, "")
   if (!tenant.includes("://")) tenant = "https://" + tenant
-  let parsed
-  try {
-    parsed = new URL(tenant)
-  } catch {}
-  if (!parsed?.host) throw new Error(`cannot derive ws_host from tenant_url ${JSON.stringify(tenant)}`)
+  const parsed = checkedEndpoint(tenant)
+  if (base.tokenEndpoint) checkedEndpoint(base.tokenEndpoint)
 
   const claims = decodeJWT(idToken) ?? decodeJWT(access)
   const sub = typeof claims?.sub === "string" ? claims.sub : ""
@@ -381,7 +408,7 @@ const renewing = new Map()
 // Shared by auth.refresh and legacy loaders: one token rotation in flight
 // per account, without polling or a background refresh loop.
 export function refresh(auth) {
-  const key = JSON.stringify([auth?.accountId, auth?.tenantUrl, auth?.clientId, auth?.refresh])
+  const key = JSON.stringify([auth?.accountId, auth?.tenantUrl, auth?.clientId, auth?.tokenEndpoint, auth?.refresh, currentEndpoints()])
   let pending = renewing.get(key)
   if (!pending) {
     pending = refreshTokens(auth).finally(() => renewing.delete(key))
@@ -512,6 +539,9 @@ export class LoginFlow {
       }
       if (!this.discovery.authEndpoint || !this.discovery.tokenEndpoint)
         throw new StepError(400, "discovery response is missing authEndpoint/tokenEndpoint")
+      checkedEndpoint(this.discovery.authEndpoint)
+      checkedEndpoint(this.discovery.tokenEndpoint)
+      if (this.discovery.tenantUrl) checkedEndpoint(this.discovery.tenantUrl)
       this.provider = providerFor(this.provider, this.discovery.tenantUrl)
       this.clientId = q("clientId", "client_id")
       this.clientSecret = q("clientSecret", "client_secret")
@@ -542,6 +572,7 @@ export class LoginFlow {
       region: this.region,
       idcRegion,
     }
+    if (this.discovery.tenantUrl) checkedEndpoint(this.discovery.tenantUrl)
     let client
     try {
       client = await postJSON(`${oidcEndpoint(idcRegion)}/client/register`, {

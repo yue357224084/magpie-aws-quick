@@ -58,28 +58,50 @@ const REGION = {
 
 const server = async (input, options) => {
   const base = settings(options)
-  oauth.setEndpoints({ oidcBase: options?.oidc_base, discoveryUrl: options?.discovery_url, dataPlaneUrl: options?.data_plane_url })
+  const endpointOptions = { oidcBase: options?.oidc_base, discoveryUrl: options?.discovery_url, dataPlaneUrl: options?.data_plane_url }
+  const scoped = (fn) => (...args) => oauth.withEndpoints(endpointOptions, () => fn(...args))
   // magpie's switch (the provider's editor) goes over the option of the same name
   const cfg = () => ({ ...base, keepSessions: base.keepSessions || input?.magpie?.option?.(ID, KEEP_SESSIONS) === true })
 
   // Renews are shared per refresh token, for hosts without auth.refresh
   // (OpenCode, older magpie) where two requests may find the token old.
+  // ponytail: snapshots last until host reload; add bounded eviction for very large, long-lived account pools.
   const renewing = new Map()
+  async function persist(entry) {
+    if (entry.saved) return true
+    if (!input?.client?.auth?.set) return false
+    try {
+      await input.client.auth.set({ path: { id: ID }, body: entry.auth })
+      entry.saved = true
+      return true
+    } catch { return false }
+  }
   async function renewed(auth) {
-    if (auth.type !== "oauth" || !auth.expires || auth.expires - Date.now() > 60_000) return auth
-    let pending = renewing.get(auth.refresh)
-    if (!pending) {
-      pending = (async () => {
-        const next = { ...auth, ...(await oauth.refresh(auth)) }
-        await input?.client?.auth?.set?.({ path: { id: ID }, body: next })
-        return next
-      })().finally(() => renewing.delete(auth.refresh))
-      renewing.set(auth.refresh, pending)
-    }
-    return pending
+    if (auth.type !== "oauth") return auth
+    const key = JSON.stringify([auth.accountId, auth.tenantUrl, auth.clientId, auth.refresh])
+    let entry = renewing.get(key)
+    if (entry?.promise) return entry.promise
+    const current = entry?.auth ?? auth
+    const needsRefresh = current.expires && current.expires - Date.now() <= 60_000
+    if (!needsRefresh && (!entry || entry.saved)) return current
+    if (!entry) renewing.set(key, entry = { auth: null, saved: false, promise: null })
+    // Both rotation and persistence are single-flight. A later refresh failure
+    // must not erase the last successfully rotated credential.
+    entry.promise = (async () => {
+      if (needsRefresh) {
+        entry.auth = { ...current, ...(await oauth.refresh(current)) }
+        entry.saved = false
+      }
+      if (!(await persist(entry)) && needsRefresh) console.warn("Amazon Quick: renewed credentials could not be saved; retained in this host only.")
+      return entry.auth
+    })().catch((error) => {
+      if (!entry.auth) renewing.delete(key)
+      throw error
+    }).finally(() => { entry.promise = null })
+    return entry.promise
   }
 
-  return {
+  const hooks = {
     "chat.headers": async (hook, output) => {
       if ((hook?.model?.providerID ?? hook?.provider?.info?.id) === ID && hook?.sessionID) output.headers[CONVERSATION] = String(hook.sessionID).slice(0, 128)
     },
@@ -177,7 +199,7 @@ const server = async (input, options) => {
               auth = await renewed(auth)
             } catch (e) {
               if (e?.signIn === "expired") return errorResponse(401, "upstream_session_unavailable", e.message, { "x-magpie-sign-in": "expired" })
-              // the old token is sent on; Amazon Quick's answer says the rest
+              return failureResponse(e)
             }
             const headers = new Headers(init?.headers ?? (request instanceof Request ? request.headers : undefined))
             return chatCompletions({
@@ -193,6 +215,17 @@ const server = async (input, options) => {
       },
     },
   }
+  hooks.provider.models = scoped(hooks.provider.models)
+  hooks.auth.usage = scoped(hooks.auth.usage)
+  hooks.auth.refresh = scoped(hooks.auth.refresh)
+  for (const method of hooks.auth.methods) method.authorize = scoped(method.authorize)
+  const loader = hooks.auth.loader
+  hooks.auth.loader = scoped(async (...args) => {
+    const loaded = await loader(...args)
+    loaded.fetch = scoped(loaded.fetch)
+    return loaded
+  })
+  return hooks
 }
 
 export default { id: "magpie-aws-quick", server }

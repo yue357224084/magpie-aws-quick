@@ -8,9 +8,7 @@
     ".": "./opencode2.mjs"
   },
   "bin": {
-    "magpie-aws-quick": "bin/cli.mjs",
-    "magpie-aws-quick-bridge": "bin/cli.mjs",
-    "aws-quick-bridge": "bin/cli.mjs"
+    "magpie-aws-quick": "bin/cli.mjs"
   },
   "files": [
     "index.mjs",

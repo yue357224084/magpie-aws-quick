@@ -18,7 +18,7 @@ import * as anthropic from "./anthropic.mjs"
 import * as responses from "./responses.mjs"
 
 const MAX_BODY = 64 * 1024 * 1024
-const SIGN_IN = "Amazon Quick is not signed in; run: npx magpie-aws-quick-bridge login"
+const SIGN_IN = "Amazon Quick is not signed in; run: bun bin/cli.mjs login"
 
 const openai = (status, message, code = "invalid_request_error") => Response.json({ error: { message, type: code, code } }, { status })
 
@@ -47,7 +47,7 @@ const route = (pathname) => pathname.replace(/\/+$/, "").replace(/^(\/v1)+(?=\/|
 // with get()); `options` are the plugin's options.
 export function createGateway({ apiKey, account, options = {}, log = () => {} }) {
   const cfg = settings(options)
-  oauth.setEndpoints({ oidcBase: options.oidc_base, discoveryUrl: options.discovery_url, dataPlaneUrl: options.data_plane_url })
+  const endpointOptions = { oidcBase: options.oidc_base, discoveryUrl: options.discovery_url, dataPlaneUrl: options.data_plane_url }
 
   // The account for a request, or the answer that says why there is none.
   async function signedIn(fail) {
@@ -55,7 +55,7 @@ export function createGateway({ apiKey, account, options = {}, log = () => {} })
       const auth = await account.get()
       return auth ? { auth } : { response: fail(401, SIGN_IN) }
     } catch (e) {
-      return { response: fail(e?.signIn === "expired" ? 401 : 502, `${e?.message ?? e}${e?.signIn === "expired" ? "; run: npx magpie-aws-quick-bridge login" : ""}`) }
+      return { response: fail(e?.signIn === "expired" ? 401 : 502, `${e?.message ?? e}${e?.signIn === "expired" ? "; run: bun bin/cli.mjs login" : ""}`) }
     }
   }
 
@@ -111,7 +111,7 @@ export function createGateway({ apiKey, account, options = {}, log = () => {} })
         if (renewed) answer = await ask(renewed)
       } catch (e) {
         if (e?.signIn !== "expired") throw e
-        return fail(401, `${e.message}; run: npx magpie-aws-quick-bridge login`)
+        return fail(401, `${e.message}; run: bun bin/cli.mjs login`)
       }
     }
     if (api === "messages") return anthropic.fromChat(answer, req)
@@ -119,12 +119,12 @@ export function createGateway({ apiKey, account, options = {}, log = () => {} })
     return answer
   }
 
-  return async function handle(request) {
+  async function handle(request) {
     const url = new URL(request.url)
     const path = route(url.pathname)
     const fail = path.startsWith("/messages") ? anthropic.error : path === "/responses" ? responses.error : openai
-    if (request.method === "GET" && (path === "/" || path === "/health")) return Response.json({ ok: true, name: "magpie-aws-quick-bridge" })
-    if (!sameKey(givenKey(request.headers), apiKey)) return fail(401, "the API key is wrong; `npx magpie-aws-quick-bridge status` prints the right one", "invalid_api_key")
+    if (request.method === "GET" && (path === "/" || path === "/health")) return Response.json({ ok: true, name: "magpie-aws-quick" })
+    if (!sameKey(givenKey(request.headers), apiKey)) return fail(401, "the API key is wrong; `bun bin/cli.mjs status` prints the right one", "invalid_api_key")
     try {
       if (request.method === "GET" && path === "/models") return await modelList()
       if (request.method === "POST" && path === "/chat/completions") return await turn(request, "chat", fail)
@@ -138,6 +138,7 @@ export function createGateway({ apiKey, account, options = {}, log = () => {} })
     }
     return fail(404, `no such route: ${request.method} ${url.pathname}`, "not_found")
   }
+  return (request) => oauth.withEndpoints(endpointOptions, () => handle(request))
 }
 
 // Serves `handle` on node:http (Node and Bun both have it). Resolves once it

@@ -3,6 +3,7 @@
 // a refused sign-in.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { rejects } from "node:assert/strict"
 import plugin, { _internal } from "../index.mjs"
 import { startMock } from "./mock-upstream.mjs"
 
@@ -13,15 +14,16 @@ const saved = []
 
 beforeAll(async () => {
   mock = startMock()
-  const client = { auth: { set: async ({ body }) => void saved.push(body) } }
+  _internal.oauth.setEndpoints({ oidcBase: mock.url, discoveryUrl: mock.url + "/sn", dataPlaneUrl: mock.url })
+  const client = { auth: { set: async ({ body }) => { saved.push(body); auth = body } } }
   hooks = await plugin.server(
     { client, directory: "/tmp" },
     { oidc_base: mock.url, discovery_url: mock.url + "/sn", data_plane_url: mock.url, callback_port: 0, request_timeout: "10s", keepalive_interval: "100ms", header_wait: "300ms" },
   )
 })
 
-afterAll(() => {
-  mock.stop()
+afterAll(async () => {
+  await mock.stop()
   _internal.oauth.setEndpoints()
 })
 
@@ -487,7 +489,7 @@ describe("chat", () => {
     const abort = new AbortController()
     const pending = post({ model: "smart", messages: [{ role: "user", content: "ping" }] }, { signal: abort.signal })
     setTimeout(() => abort.abort(), 50)
-    await expect(pending).rejects.toThrow()
+    await rejects(pending)
     await pending.catch(() => {})
     expect(await until(() => mock.state.stops.length === before + 1)).toBe(true)
     expect(mock.state.stops[before]).toBe(mock.state.turns.at(-1).thread_id)
@@ -508,7 +510,7 @@ describe("chat", () => {
     const { upstream, settings } = _internal
     const cfg = { ...settings({}), requestTimeoutMs: 150 }
     const before = mock.state.stops.length
-    await expect(upstream.chat({ session: upstream.sessionFromAuth(auth, cfg), cfg, input: { prompt: "never answered", model: "smart" } })).rejects.toMatchObject({ kind: "timeout" })
+    await rejects(upstream.chat({ session: upstream.sessionFromAuth(auth, cfg), cfg, input: { prompt: "never answered", model: "smart" } }), { kind: "timeout" })
     expect(await until(() => mock.state.stops.length === before + 1)).toBe(true)
     mock.state.script = null
   })
@@ -520,7 +522,7 @@ describe("chat", () => {
     Object.assign(mock.state, { pong: true, pings: 0, script: () => [] })
     try {
       const began = Date.now()
-      await expect(upstream.chat({ session, cfg, input: { prompt: "stuck", model: "smart" } })).rejects.toMatchObject({ kind: "timeout" })
+      await rejects(upstream.chat({ session, cfg, input: { prompt: "stuck", model: "smart" } }), { kind: "timeout" })
       expect(Date.now() - began).toBeLessThan(3000)
       expect(mock.state.pings).toBeGreaterThan(3)
       // a turn that keeps writing, slower than the read timeout overall, arrives
@@ -806,8 +808,8 @@ describe("renewal", () => {
   })
 
   test("a refused refresh token asks for a new sign-in", async () => {
-    await expect(hooks.auth.refresh({ ...auth, refresh: "revoked" })).rejects.toMatchObject({ signIn: "expired" })
-    await expect(hooks.auth.refresh({ ...auth, refresh: "none" })).rejects.toMatchObject({ signIn: "expired" })
+    await rejects(hooks.auth.refresh({ ...auth, refresh: "revoked" }), { signIn: "expired" })
+    await rejects(hooks.auth.refresh({ ...auth, refresh: "none" }), { signIn: "expired" })
   })
 
   test("without the hook (OpenCode), an expired token is renewed once and saved", async () => {

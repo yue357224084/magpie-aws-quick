@@ -5,7 +5,7 @@
 <p align="center">
   上游作者：<a href="https://github.com/DaBinBinah">DaBinBinah</a> ·
   <a href="https://x.com/yedabinbinah">X / Twitter @yedabinbinah</a> ·
-  <a href="https://www.npmjs.com/package/magpie-aws-quick-bridge">npm</a>
+  <a href="https://www.npmjs.com/package/magpie-aws-quick-bridge">上游 npm（非本版）</a>
 </p>
 
 基于 [DaBinBinah/magpie-AWS-Quick-bridge](https://github.com/DaBinBinah/magpie-AWS-Quick-bridge) **v0.3.21** 的二开版，优先服务 **Agent2API 和 Magpie 的个人账号**。保留上游 OAuth、线程、附件和本地网关实现，融合其他参考项目的安全退避与兼容经验。协议为 **GPL-3.0-only**，完整来源见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
@@ -128,7 +128,7 @@ Key 用 `bun bin/cli.mjs status` 查看，仅在自己的终端使用，不要�
 - Agent2API/Magpie 的并发默认值均为 2；用户在供应商设置里手动指定的值会覆盖默认值。本地独立网关不提供额外并发队列。
 - Amazon Quick 每轮会带上它自己的一大段系统提示词，所以 token 数看起来很大；额度按它的 credits 算。
 
-运行回归：`bun test`。全部选项见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)，安全边界见 [SECURITY.md](SECURITY.md)。
+运行回归：`bun run test`（普通 `bun test`，当前 179 项、7 个文件）。本次快照在 Windows Bun 1.4.2 上连续 3 次全部通过；异步失败断言使用 Node 标准库，避免该版本 Bun 的 WebSocket/Promise matcher 崩溃，不需要修改生产参数。Windows CC Switch 长链接仅验证了原生 argv，尚未实际唤起或导入。复核证据见 [docs/AUDIT.md](docs/AUDIT.md)，全部选项见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)，安全边界见 [SECURITY.md](SECURITY.md)。
 
 ## 找我
 

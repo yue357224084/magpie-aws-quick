@@ -57,7 +57,7 @@ magpie plugin options magpie-aws-quick '{"thinking_effort": "medium", "timezone"
 存在 Magpie 配置目录的 `plugin-auth.json`（权限 600，`~/.config/magpie/` 或 `$XDG_CONFIG_HOME/magpie/`），包括 access token、refresh token、id token、OAuth client 的 id 和 secret，以及邮箱、租户地址等账号信息。登录密码只在 Amazon 的页面里输入，插件接触不到。`magpie plugin logout aws-quick` 删除它。
 
 
-CC Switch 模式的账号和 Key 存在 `~/.aws-quick-bridge/`（目录 `0700`、文件 `0600`），`magpie-aws-quick-bridge logout` 删除账号。
+CC Switch 模式的账号和 Key 仍存在 `~/.aws-quick-bridge/`（Unix 目录 `0700`、文件 `0600`，Windows 使用 NTFS ACL），从本仓库运行 `bun bin/cli.mjs logout` 删除账号。为避免账号数据丢失，保留旧目录与 `AWS_QUICK_BRIDGE_HOME` 环境变量；新旧独立网关不应同时使用同一目录/端口，完全隔离时显式设置不同目录和端口。新 CLI 命令和 macOS launchd 标识已与旧包分开。
 
 ## 工作方式
 
@@ -127,7 +127,7 @@ CC Switch 模式下没有 Magpie 网关：agent 直接请求本机 API，`gatewa
 需要 [Bun](https://bun.sh)。
 
 ```sh
-bun test                              # 单元测试 + 对模拟上游的端到端测试（插件和本机 API）
+bun run test                          # 普通 bun test；当前 7 个文件、179 项
 ```
 
 本机 API 也可以对着模拟上游单独跑起来，再让 Claude Code、Codex 或 `curl` 指向它：
@@ -161,23 +161,29 @@ m provider test aws-quick
 
 ## 发布与上架
 
-1. **版本**：改 `package.json` 的 `version`。
-2. **npm**：`npm publish`。之后用户可以 `magpie plugin add magpie-aws-quick-bridge`，Magpie 插件页的搜索也能按 `opencode` 关键词找到它，详情页显示这份 README。
+1. **版本**：发布新版本、打 tag 或推送前先取得维护者授权；本次审核没有另改版本号。
+2. **安装来源**：本版尚未发布 npm；使用 `magpie plugin add github:yue357224084/magpie-aws-quick` 或本地目录。不要用原作者的 npm 包代替本版。
 3. **GitHub 标签**：给仓库加上 `magpie-plugin` topic，几分钟后它会出现在 **插件 → 发现 → 非官方插件 · GitHub**。卡片的名字、简介和图标取自 `package.json` 的 `magpie.name`、`magpie.summary`、`magpie.icon`。发布到 npm 且 `repository` 指向本仓库时从 npm 安装，否则按仓库当前代码安装（插件加载的文件都已提交在仓库里）。
 4. **推荐列表**：向 [magpie-community/plugins](https://github.com/magpie-community/plugins) 提一个 PR，在 `registry.json` 里加一项：
 
    ```json
-   { "package": "magpie-aws-quick-bridge", "name": "Amazon Quick", "providers": ["aws-quick"],
-     "icon": "https://raw.githubusercontent.com/DaBinBinah/magpie-AWS-Quick-bridge/main/assets/icon-128.png",
+   { "package": "magpie-aws-quick", "name": "Amazon Quick", "providers": ["aws-quick"],
+     "icon": "https://raw.githubusercontent.com/yue357224084/magpie-aws-quick/main/assets/icon-128.png",
      "summary": { "en": "Amazon Quick (QuickWork) with browser sign-in for personal and enterprise accounts: streaming chat and client tool calls. Unofficial.",
                   "zh": "浏览器登录 Amazon Quick（QuickWork）个人或企业账号，支持流式对话与客户端工具调用。非官方。" } }
    ```
 
    `MAGPIE_PLUGIN_MARKET=<url>` 可以让 Magpie 改读另一份列表，用来在提 PR 前检查这一项。
 
+   上述 npm 包记录仅在本版真正发布 npm 后适用，目前不能提交为可安装的 npm 记录；现阶段使用 GitHub 来源。
+
 `package.json` 里的 `magpie.icon` 是内嵌的 128px logo（data URI），所以从文件夹或 git 安装时也有图标；仓库公开后可以换成上面那样的 `https://` 地址。
 
 ## 限制
+
+本版当前验证以 [AUDIT.md](AUDIT.md) 为准，未重新进行真实 AWS 登录或 macOS 实机测试。下方“我用自己的账号 / 我的 Mac”等为保留的上游作者历史验证记录，不代表本版已实测。
+
+Windows Bun 1.4.2 的 Promise matcher 可在 WebSocket 关闭后嵌套驱动事件循环并崩溃，见 [oven-sh/bun#44025](https://github.com/oven-sh/bun/issues/44025)。仅等待 Mock 连接归零或增加 worker 不足以解决。异步失败测试使用 `node:assert/strict` 的 `rejects`，普通异步等待而不是 Bun 的 Promise matcher；Mock 优雅关闭。本次 `bun run test` 使用默认运行器连续 3 次 179/179，不增加依赖、不升级 Bun、不修改产品停止流程或生产参数。Windows CC Switch 实际唤起与配置导入尚未验证。
 
 - **真实上游的验证范围**：我用自己的个人账号（social）对真实的 Amazon Quick 验证过浏览器登录、流式对话、系统提示词、思考输出、工具调用循环、线程复用、附件上传和额度查询；0.3.3 的中文日志搜索（Claude Code 的 `fast` 和默认档、Codex、Chat Completions）和带 `[1m]` 后缀的模型名也是对真实账号验证的。企业账号（IAM Identity Center）、`gateway` / `social_gateway` 的 CBOR 路径、advanced 模式和图片附件只对仓库里的模拟上游或单元测试验证过。在 Magpie 里的安装、登录、粘贴回调登录、经网关请求和 `magpie quota` 是对模拟上游验证的。
 - **CC Switch 模式的验证范围**：在我的 Mac 上用真实账号让 Claude Code、Codex、OpenCode 经本机 API 完成了读文件、写文件的工具调用；企业账号登录和 macOS 后台服务没有用真实账号验证。Gemini CLI 用的是另一种接口格式，目前不支持。

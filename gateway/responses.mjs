@@ -259,7 +259,7 @@ export async function fromChat(response, req) {
         send("response.output_item.done", { output_index, item })
       } else if (event.type === "error") {
         close()
-        send("response.failed", { response: { ...base, status: "failed", output: items, usage: null, error: { code: "server_error", message: event.message } } })
+        send("response.failed", { response: { ...base, status: "failed", output: items, usage: null, error: { code: event.code ?? "server_error", type: event.errorType ?? "server_error", message: event.message } } })
       } else if (event.type === "done") {
         close()
         send("response.completed", { response: { ...base, status: "completed", output: items, usage: usage(event.usage) } })

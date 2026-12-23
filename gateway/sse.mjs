@@ -42,7 +42,11 @@ export async function* turnEvents(response) {
       } catch {
         continue
       }
-      if (chunk.error) return void (yield { type: "error", message: String(chunk.error.message ?? "upstream error") })
+      if (chunk.error) return void (yield {
+        type: "error", message: String(chunk.error.message ?? "upstream error"),
+        code: String(chunk.error.code ?? chunk.error.type ?? "upstream_error"),
+        errorType: String(chunk.error.type ?? chunk.error.code ?? "upstream_error"),
+      })
       if (chunk.usage) usage = usageOf(chunk.usage)
       const delta = chunk.choices?.[0]?.delta
       if (!delta) continue

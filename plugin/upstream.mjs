@@ -6,7 +6,7 @@
 // naming the same thread_id.
 
 import { argumentString, callId, titleFor, uuid } from "./messages.mjs"
-import { GATEWAY_WS_PATH, isDeviceId } from "./oauth.mjs"
+import { GATEWAY_WS_PATH, isDeviceId, checkedWebSocketEndpoint } from "./oauth.mjs"
 import { aidpDecode, aidpEncode, gatewayDecode, gatewayEncode, isGatewayProvider } from "./wire.mjs"
 
 const DEFAULT_WS_PATH = "/streaming/quickwork-chat-bidirectional-stream"
@@ -108,15 +108,14 @@ export function dialInfo(sess) {
   else if (host.startsWith("http://")) host = "ws://" + host.slice("http://".length)
   else if (!host.startsWith("wss://") && !host.startsWith("ws://")) host = "wss://" + host
   let path = String(sess.wsPath ?? "").trim() || (gateway ? GATEWAY_WS_PATH : DEFAULT_WS_PATH)
-  let target
-  if (/^https?:\/\//.test(path)) target = path
-  else target = host + (path.startsWith("/") ? path : "/" + path)
+  if (/^[a-z][a-z0-9+.-]*:/i.test(path) || path.startsWith("//")) throw new UpstreamError("transport", "ws_path must be a relative path")
+  const target = host + (path.startsWith("/") ? path : "/" + path)
 
   let url
   try {
-    url = new URL(target)
+    url = checkedWebSocketEndpoint(target)
   } catch {
-    throw new UpstreamError("transport", `invalid ws_url ${JSON.stringify(target)}`)
+    throw new UpstreamError("transport", "invalid or untrusted Amazon Quick WebSocket endpoint")
   }
   if (!gateway) {
     if (sess.surface) url.searchParams.set("surfaceType", sess.surface)
@@ -176,6 +175,7 @@ export function proxyFor(url, cfg, env = process.env) {
 
 async function upgradeStatus(url, headers, proxy) {
   try {
+    checkedWebSocketEndpoint(url)
     const res = await fetch(url.replace(/^ws/, "http"), {
       headers: {
         ...headers,
@@ -324,7 +324,9 @@ export function chat({ session, cfg, input, signal, onEvent }) {
     }
 
     // A dropped connection after the reply started still counts as a reply.
-    const dropped = (error) => (text || tools.size ? succeed() : fail(error))
+    // Native Quick tools are not client tool replies; without assistant text
+    // a dropped turn must remain a failure so reasoning can be resumed.
+    const dropped = (error) => (text ? succeed() : fail(error))
 
     function onAbort() {
       fail(signal.reason instanceof Error ? signal.reason : new DOMException("The request was aborted", "AbortError"))

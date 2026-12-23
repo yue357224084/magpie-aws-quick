@@ -8,7 +8,7 @@ import { homedir, userInfo } from "node:os"
 import { dirname, join } from "node:path"
 import { home } from "./store.mjs"
 
-export const LABEL = "com.dabinbinah.aws-quick-bridge"
+export const LABEL = "com.yue357224084.magpie-aws-quick"
 export const plistPath = () => join(homedir(), "Library", "LaunchAgents", `${LABEL}.plist`)
 export const logPath = () => join(home(), "serve.log")
 
@@ -46,9 +46,9 @@ const launchctl = (...args) => spawnSync("launchctl", args, { encoding: "utf8" }
 const domain = () => `gui/${userInfo().uid}`
 
 export function install({ runtime, script }) {
-  if (process.platform !== "darwin") throw new Error("the background service is for macOS only; on this system keep `magpie-aws-quick-bridge serve` running yourself")
+  if (process.platform !== "darwin") throw new Error("the background service is for macOS only; on this system keep `magpie-aws-quick serve` running yourself")
   // npx keeps a package only for a while: a service started from there stops working
-  if (/[\\/]_npx[\\/]/.test(script)) throw new Error("install the package first, so the service has a file that stays: npm install -g magpie-aws-quick-bridge, then aws-quick-bridge service install")
+  if (/[\\/]_npx[\\/]/.test(script)) throw new Error("install this fork from GitHub or a permanent local folder before installing its background service")
   mkdirSync(dirname(plistPath()), { recursive: true })
   mkdirSync(home(), { recursive: true, mode: 0o700 })
   const env = { PATH: process.env.PATH ?? "/usr/bin:/bin" }

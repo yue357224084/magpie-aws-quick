@@ -417,11 +417,11 @@ function stream(turn, run, abort, headerWaitMs = 0) {
       }
       end()
     })
-    .catch((error) => {
+    .catch(async (error) => {
       clearTimeout(waiting)
       if (!started) return first.reject(error)
-      const kind = error?.kind === "blocked" ? "content_filter" : error?.kind === "stalled" ? "invalid_request_error" : "upstream_error"
-      raw({ error: { message: String(error?.message ?? error), type: kind, code: kind } })
+      const payload = await failureResponse(error).json()
+      raw(payload)
       end()
     })
 
@@ -511,9 +511,9 @@ export async function chatCompletions({ body, auth, cfg, signal, conversation = 
       const sendWithContinuation = async () => {
         const maxCont = cfg.streamContinuations ?? 1
         const stallMs = cfg.thinkOnlyStallMs ?? 4 * 60_000
+        const startedAt = Date.now()
         let current = composed.input
         for (let cont = 0; ; cont++) {
-          const startedAt = Date.now()
           try {
             return await sendTurn(current)
           } catch (e) {

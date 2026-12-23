@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// magpie-aws-quick-bridge on its own: Amazon Quick behind a local API
+// magpie-aws-quick on its own: Amazon Quick behind a local API
 // address, for CC Switch and any agent that takes an address and a key.
 // magpie users do not need this: magpie loads the plugin itself.
 
@@ -15,8 +15,9 @@ import { browserSignIn } from "../plugin/login.mjs"
 import * as oauth from "../plugin/oauth.mjs"
 import * as qbs from "../plugin/qbs.mjs"
 import { settings } from "../plugin/settings.mjs"
+import { openCommand } from "../gateway/open.mjs"
 
-const NAME = "magpie-aws-quick-bridge"
+const NAME = "magpie-aws-quick"
 const version = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version
 
 const HELP = `${NAME} ${version}: Amazon Quick as a local API for CC Switch, Claude Code, Codex and OpenCode
@@ -53,7 +54,7 @@ function parse(argv) {
 }
 
 const open = (target) => {
-  const [cmd, args] = process.platform === "darwin" ? ["open", [target]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", target]] : ["xdg-open", [target]]
+  const [cmd, args] = openCommand(target)
   try {
     spawn(cmd, args, { stdio: "ignore", detached: true })
       .on("error", () => {})

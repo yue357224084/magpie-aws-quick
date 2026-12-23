@@ -14,8 +14,12 @@ export function startMock({ port = 0, email = "ada@example.com" } = {}) {
   const state = {
     codes: new Map(), // code -> code_challenge
     refreshes: 0,
+    refreshAttempts: [],
+    refreshFailure: 0,
+    cellHost: "",
     turns: [], // every user_message payload received
     dials: [], // the outpostId in the address of every WebSocket opened
+    activeSockets: 0,
     connects: [], // every session_connect payload received
     custom: new Map(), // thread_id -> the custom_prompt it was last given
     uploads: [], // { name, contentType, size, text, thread }
@@ -80,6 +84,8 @@ export function startMock({ port = 0, email = "ada@example.com" } = {}) {
         }
       }
       switch (url.pathname) {
+        case "/v1/discovery":
+          return Response.json({ cellHost: state.cellHost })
         // the sign-in page: straight back to the plugin's port
         case "/sn": {
           const [, nonce, callbackPort] = (url.searchParams.get("qwSurface") ?? "").split(":")
@@ -116,6 +122,8 @@ export function startMock({ port = 0, email = "ada@example.com" } = {}) {
             return Response.json(tokens(0))
           }
           if (body.grantType === "refresh_token") {
+            state.refreshAttempts.push(body.refreshToken)
+            if (state.refreshFailure) return Response.json({ error: "synthetic_refresh_failure" }, { status: state.refreshFailure })
             if (!String(body.refreshToken).startsWith("refresh-")) return Response.json({ error: "invalid_grant" }, { status: 400 })
             return Response.json(tokens(++state.refreshes))
           }
@@ -164,9 +172,11 @@ export function startMock({ port = 0, email = "ada@example.com" } = {}) {
     },
     websocket: {
       open(ws) {
+        state.activeSockets++
         heard(ws)
       },
       close(ws) {
+        state.activeSockets--
         ws.data.closed = true
         clearTimeout(ws.data.idle)
       },
@@ -217,7 +227,15 @@ export function startMock({ port = 0, email = "ada@example.com" } = {}) {
     },
   })
 
-  return { server, state, url: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true) }
+  async function drain() {
+    // The protocol settles asynchronously after its result promise resolves.
+    for (let n = 0; n < 800 && state.activeSockets; n++) await new Promise((r) => setTimeout(r, 5))
+    if (state.activeSockets) throw new Error("mock WebSockets did not close within 4 seconds")
+  }
+  return { server, state, url: `http://127.0.0.1:${server.port}`, drain, async stop() {
+    await drain()
+    await server.stop(false)
+  } }
 }
 
 if (import.meta.main) {

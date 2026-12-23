@@ -3,8 +3,8 @@
 // pointing at the gateway. Each app is given the API it speaks natively, so
 // CC Switch's own local routing is not needed.
 
-const HOMEPAGE = "https://github.com/DaBinBinah/magpie-AWS-Quick-bridge"
-const ICON = "https://raw.githubusercontent.com/DaBinBinah/magpie-AWS-Quick-bridge/main/assets/icon-128.png"
+const HOMEPAGE = "https://github.com/yue357224084/magpie-aws-quick"
+const ICON = "https://raw.githubusercontent.com/yue357224084/magpie-aws-quick/main/assets/icon-128.png"
 
 export const APPS = {
   claude: { label: "Claude Code", apiFormat: "anthropic", v1: false, models: { haikuModel: "fast", sonnetModel: "smart", opusModel: "smart" } },
@@ -31,7 +31,7 @@ export function importLink(app, { base, apiKey, model = "smart", name = "Amazon 
     homepage: HOMEPAGE,
     icon: "aws",
     iconUrl: ICON,
-    notes: "Amazon Quick through magpie-aws-quick-bridge on this computer; keep `magpie-aws-quick-bridge serve` running.",
+    notes: "Amazon Quick through magpie-aws-quick on this computer; keep `magpie-aws-quick serve` running.",
   })
   // CC Switch reads "+" as a plus sign, not a space
   return "ccswitch://v1/import?" + params.toString().replaceAll("+", "%20")
