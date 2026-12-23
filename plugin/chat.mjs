@@ -289,7 +289,7 @@ export async function compose(turn, { auth, cfg, session, thread, threadId, sign
 // What a continued thread is told on its next turn: how many turns ago it
 // was given its instructions, whether it answered tool results without a
 // call, and what was wrong with the arguments of the calls it made.
-function afterTurn(turn, thread, composed, texts, quickTool = false) {
+function afterTurn(turn, thread, composed, texts, quickTool = false, followMissed = false) {
   if (!turn.bridge) return {}
   const parts = Array.isArray(texts) ? texts : [texts]
   let calls = parts.flatMap((part) => parseClientToolCalls(part, turn.bridgeAllowed, turn.schemas).replies)
@@ -303,7 +303,7 @@ function afterTurn(turn, thread, composed, texts, quickTool = false) {
     // ours, one that only announced a local action, or one that speaks of the
     // call marker or refuses as Amazon Quick, without making a call: it has
     // likely lost sight of the tools
-    drifted: !calls.length && (quickTool || promisesToolUse(text) || fresh.some((m) => m?.role === "tool") || /client_tool_call/i.test(text) || refusesTools(text)),
+    drifted: !calls.length && (quickTool || followMissed || promisesToolUse(text) || fresh.some((m) => m?.role === "tool") || /client_tool_call/i.test(text) || refusesTools(text)),
     problems: found.length
       ? `[Note from my agent: in your last reply, ${found.join("; ")}. Check each call's arguments against the tool's parameters before calling it again.]`
       : "",
@@ -699,7 +699,8 @@ export async function chatCompletions({ body, auth, cfg, signal, conversation = 
           }
         }
         const parts = res.followup ? [res.followup.first, res.followup.text] : [res.text]
-        if (cfg.stateful) threads.commit({ id: threadId, account, session: conversation, lane, custom: composed.custom, ...afterTurn(turn, thread, composed, parts, usedQuickTool) }, keys)
+        const followMissed = Boolean(res.followup) && !parseClientToolCalls(res.followup.text, turn.bridgeAllowed, turn.schemas).replies.length
+        if (cfg.stateful) threads.commit({ id: threadId, account, session: conversation, lane, custom: composed.custom, ...afterTurn(turn, thread, composed, parts, usedQuickTool, followMissed) }, keys)
         settle()
         return res
       } catch (e) {

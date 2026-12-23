@@ -891,6 +891,30 @@ describe("a conversation over several requests", () => {
     } finally { mock.state.script = null }
   })
 
+  test("a follow-up that ends without a call still marks the thread drifted", async () => {
+    const h = { headers: { "x-aws-quick-conversation": "s23" } }
+    let sends = 0
+    mock.state.script = () => {
+      sends++
+      return sends === 1
+        ? [{ type: "text_delta", payload: { delta: "Let me read the file." } }, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+        : [{ type: "text_delta", payload: { delta: "I'm sorry, I can't help with that." } }, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+    }
+    const hello = [system, { role: "user", content: "read it" }]
+    try {
+      const res = await (await post({ model: "smart", tools, messages: hello }, h)).json()
+      expect(sends).toBe(2)
+      expect(res.choices[0].finish_reason).toBe("stop")
+      expect(res.choices[0].message.content).toBe("Let me read the file.\nI'm sorry, I can't help with that.")
+      const thread = mock.state.turns.at(-1).thread_id
+      mock.state.script = null
+      await post({ model: "smart", tools, messages: [...hello, res.choices[0].message, { role: "user", content: "再试一次" }] }, h)
+      const next = mock.state.turns.at(-1)
+      expect(next.thread_id).toBe(thread)
+      expect(next.custom_prompt).toContain("<client_tool_protocol>")
+    } finally { mock.state.script = null }
+  })
+
   test("a failed follow-up keeps the first answer and discards its partial stream output", async () => {
     const h = { headers: { "x-aws-quick-conversation": "s17" } }
     const marker = '<client_tool_call>{"name":"read_file","arguments":{"path":"D:\\\\sop.md"}}</client_tool_call>'

@@ -242,7 +242,7 @@ const PROMISES_EN_BARE = /^(?:okay|ok|sure|alright)[,.\s-]*\b(?:I(?:'ll| will| a
 const PROMISE_LENGTH = 500
 const PROMISE_BLOCK = /(?:^|\n)\s*(?:[-*•]|\d+[.)、]|#{1,6}\s)/
 const PROMISE_DONE = /(?:已经|已)(?:确认|完成|检查|查看|读取|修复|解决|发现|验证|核对|处理|通过|写入|修改)|(?:检查|查看|读取|修复|修改|确认|处理|执行|运行)了|已完成|(?:确认|检查)(?:过)?(?:了)?(?:没有问题|一切正常)(?![后然])|(?:没有问题|一切正常)(?=$)|可以结束了?|到此结束了?|\b(?:have|has|had|already|'ve)\s+(?:checked|read|reviewed|inspected|looked|examined|opened|ran|tested|searched|found|confirmed|verified|completed|finished)\b|\b(?:found|checked|verified|confirmed|completed|finished)\b[^.\n]*\b(?:no issues?|works?|done)\b/i
-const PROMISE_EXAMPLE = /(?:示例|举例|例子|例如|引用|如下|example|for example|e\.g\.|quote|following)/i
+const PROMISE_EXAMPLE = /^(?:(?:下面|以下)(?:是|为)?\s*)?(?:示例|例子|例如|引用|example|sample|quote|for example|e\.g\.|following)(?:回复|回答|内容|输出|reply|response)?(?:如下)?\s*[:：]?$/i
 const PROMISE_RES = [PROMISES_CN, PROMISES_CN_BARE, PROMISES_EN, PROMISES_EN_BARE].map((re) => new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g"))
 
 function finalSentence(text) {
@@ -252,12 +252,17 @@ function finalSentence(text) {
   return { before: clean.slice(0, cut), sentence: clean.slice(cut).trim() }
 }
 
+function exampleIntro(before) {
+  const last = before.replace(/[\s。！？.!?]+$/u, "").split(/[\n。！？!?]/).pop().trim()
+  return PROMISE_EXAMPLE.test(last)
+}
+
 export function promisesToolUse(text) {
   const t = String(text ?? "").trim()
   if (!t || t.length > PROMISE_LENGTH || refusesTools(t)) return false
   if (/[?？]\s*$/.test(t) || PROMISE_BLOCK.test(t) || t.includes("```")) return false
   const { before, sentence } = finalSentence(t)
-  if (!sentence || PROMISE_EXAMPLE.test(before)) return false
+  if (!sentence || exampleIntro(before)) return false
   for (const re of PROMISE_RES) {
     for (const match of sentence.matchAll(re)) {
       if (PROMISE_DONE.test(sentence.slice(match.index + match[0].length))) continue
@@ -354,7 +359,7 @@ function quoteClosesJson(text, i) {
   return /^(?:["{\[\]}]|-?\d|true\b|false\b|null\b)/.test(text.slice(k))
 }
 
-function repairJson(text) {
+function repairJson(text, complete = false) {
   let out = ""
   const stack = []
   let inString = false
@@ -407,14 +412,19 @@ function repairJson(text) {
       return undefined
     }
   }
-  if (inString || stack.length > 1) return undefined
+  if (inString || stack.length > (complete ? 0 : 1)) return undefined
   out = out.trim().replace(/,\s*$/, "")
   if (!out) return undefined
-  try { return JSON.parse(out + stack.join("")) } catch { return undefined }
+  try { return JSON.parse(out + (complete ? "" : stack.join(""))) } catch { return undefined }
 }
 
 function parseEnvelopes(payload) {
   const value = repairJson(payload.trim())
+  return value === undefined ? [] : envelopesOf(value)
+}
+
+function parseCompleteEnvelopes(payload) {
+  const value = repairJson(payload.trim(), true)
   return value === undefined ? [] : envelopesOf(value)
 }
 
@@ -540,13 +550,39 @@ function nestedMarker(body, open) {
 }
 
 // A complete JSON envelope before a close tag settles where the call ends,
-// skipping literal close tags that sit inside argument prose.
+// skipping literal close tags that sit inside argument prose. Candidates are
+// tried through the linear quote scan first and only strict (fully balanced)
+// envelopes count, so a truncated prefix cannot borrow the missing-brace repair.
+// A bounded fallback handles odd unescaped quotes after that scan missed.
 function resolvedClose(rest, from, close) {
+  const quick = closingMarker(rest, close, from)
+  if (quick >= 0) {
+    const envelopes = parseCompleteEnvelopes(rest.slice(from, quick))
+    if (envelopes.length) return { end: quick, envelopes }
+  }
+  const endsLikeEnvelope = (at) => {
+    let i = at - 1
+    while (i >= from && /\s/.test(rest[i])) i--
+    return i >= from && (rest[i] === "}" || rest[i] === "]")
+  }
   let at = rest.indexOf(close, from)
-  while (at >= 0) {
-    const envelopes = parseEnvelopes(rest.slice(from, at))
-    if (envelopes.length) return { end: at, envelopes }
+  let tries = 0
+  const seen = new Set(quick >= 0 ? [quick] : [])
+  while (at >= 0 && tries < 8) {
+    if (!seen.has(at)) {
+      seen.add(at)
+      if (endsLikeEnvelope(at)) {
+        tries++
+        const envelopes = parseCompleteEnvelopes(rest.slice(from, at))
+        if (envelopes.length) return { end: at, envelopes }
+      }
+    }
     at = rest.indexOf(close, at + close.length)
+  }
+  const last = rest.lastIndexOf(close)
+  if (last >= from && !seen.has(last) && endsLikeEnvelope(last)) {
+    const envelopes = parseCompleteEnvelopes(rest.slice(from, last))
+    if (envelopes.length) return { end: last, envelopes }
   }
   return null
 }
