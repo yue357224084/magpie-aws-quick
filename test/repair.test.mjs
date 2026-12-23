@@ -102,32 +102,41 @@ describe("bounded tool envelope repair", () => {
 
   test("a valid unfinished draft followed by closing-tag filler recovers the rewritten call", () => {
     const filler = "</parameter>}".repeat(150) + "</parameter>"
+    const draft = '{"name":"write_file","arguments":{"path":"draft.md","content":"first draft"}'
+    const raw = `<client_tool_call>${draft}${filler}<client_tool_call>${json}</client_tool_call>`
+    const direct = parseClientToolCalls(raw, allowed)
+    expect(direct.text).toBe("")
+    expect(direct.replies).toHaveLength(1)
+    expect(direct.replies[0].name).toBe("write_file")
+    expect(JSON.parse(direct.replies[0].arguments)).toEqual(value.arguments)
+    for (const size of [1, 7, 31]) {
+      let shown = ""
+      const stream = new BridgeStream(allowed, (s) => { shown += s })
+      for (let at = 0; at < raw.length; at += size) stream.push(raw.slice(at, at + size))
+      const calls = stream.finish()
+      expect(calls).toHaveLength(1)
+      expect(JSON.parse(calls[0].arguments)).toEqual(value.arguments)
+      expect(shown).toBe("")
+    }
+    // Filler cannot hide ordinary prose or a marker inside an unfinished string
+    const prose = `<client_tool_call>${draft}</parameter>} trailing text <client_tool_call>${json}</client_tool_call>`
+    expect(parseClientToolCalls(prose, allowed).replies).toEqual([])
+  })
+
+  test("an escaped-quote draft with closing-tag filler stays text", () => {
+    const filler = "</parameter>}".repeat(150) + "</parameter>"
     for (const draft of [
-      '{"name":"write_file","arguments":{"path":"draft.md","content":"first draft"}',
       '{"name":"write_file","arguments":{"path":"draft.md","content":"first draft\\",\\"timeout\\":70}',
-    ]) {
-      const raw = `<client_tool_call>${draft}${filler}<client_tool_call>${json}</client_tool_call>`
-      const direct = parseClientToolCalls(raw, allowed)
-      expect(direct.text).toBe("")
-      expect(direct.replies).toHaveLength(1)
-      expect(direct.replies[0].name).toBe("write_file")
-      expect(JSON.parse(direct.replies[0].arguments)).toEqual(value.arguments)
+      '{"name":"write_file","arguments":{"path":"draft.md","content":"foo\\",',
+    ]) for (const tail of [filler, "</parameter>}</parameter>", "</parameter>}", ""]) {
+      const raw = `<client_tool_call>${draft}${tail}<client_tool_call>${json}</client_tool_call>`
+      expect(parseClientToolCalls(raw, allowed)).toEqual({ text: raw, replies: [] })
       for (const size of [1, 7, 31]) {
         let shown = ""
         const stream = new BridgeStream(allowed, (s) => { shown += s })
         for (let at = 0; at < raw.length; at += size) stream.push(raw.slice(at, at + size))
-        const calls = stream.finish()
-        expect(calls).toHaveLength(1)
-        expect(JSON.parse(calls[0].arguments)).toEqual(value.arguments)
-        expect(shown).toBe("")
-      }
-      // Filler cannot hide ordinary prose or a marker inside an unfinished string
-      const prose = `<client_tool_call>${draft}</parameter>} trailing text <client_tool_call>${json}</client_tool_call>`
-      expect(parseClientToolCalls(prose, allowed).replies).toEqual([])
-      // A double-escaped draft with only a short filler run stays rejected
-      if (draft.includes('\\"')) {
-        const short = `<client_tool_call>${draft}</parameter>}</parameter>}<client_tool_call>${json}</client_tool_call>`
-        expect(parseClientToolCalls(short, allowed).replies).toEqual([])
+        expect(stream.finish()).toEqual([])
+        expect(shown).toBe(raw)
       }
     }
   })
@@ -229,6 +238,8 @@ describe("bounded tool envelope repair", () => {
       "Example output:\nLet me read the file.",
       "以下是一个示例：\nLet me read the file.",
       "如下：\n我读一下文件。",
+      "我先把这句话读一下。",
+      "我先把这个结果分析一下。",
       "我先检查一下代码，没问题。",
       "我先检查一下日志，没发现问题。",
       "我先检查一下代码，没有发现问题。",

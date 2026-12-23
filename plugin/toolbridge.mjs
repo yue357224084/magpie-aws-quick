@@ -234,7 +234,7 @@ const PROMISES_CN = new RegExp(
   `(?:^|[。！？!?；;.\\n,，])\\s*(?:那|那么|现在)?\\s*${CN_PROMISE}(?![了过])[^。！？\\n]{0,30}?${CN_OBJECT}(?!后)`,
 )
 const PROMISES_CN_BA = new RegExp(
-  `(?:^|[。！？!?；;.\\n,，])\\s*(?:那|那么|现在)?\\s*(?:我们|我)(?:${CN_PREFIX}){1,2}把[^。！？\\n,，]{0,20}?${CN_ACTION}(?:${CN_SOFT})?`,
+  `(?:^|[。！？!?；;.\\n,，])\\s*(?:那|那么|现在)?\\s*(?:我们|我)(?:${CN_PREFIX}){1,2}把(?:这(?:个|些|份|段)?)?${CN_OBJECT}${CN_ACTION}(?:${CN_SOFT})?`,
 )
 const PROMISES_CN_BARE = new RegExp(
   `^(?:好的?|嗯|OK|Okay|当然|没问题)[，,。.!！\\s]*?(?:(?:让?我|我们?)(?:${CN_PREFIX}){0,2})?${CN_ACTION}${CN_SOFT}(?!了)`,
@@ -442,30 +442,11 @@ function repairedLeading(body) {
 // unescaped prose quote or embedded JSON example makes the draft invalid here,
 // so a marker inside an unfinished argument string is never exposed.
 const DRAFT_FILLER = /^(?:\s*<\/(?:parameter|invoke)>?\s*[}\]]?\s*)+$/
-const DRAFT_FILLER_OVERESCAPED = /^(?:\s*<\/(?:parameter|invoke)>?\s*[}\]]\s*){2,}\s*<\/(?:parameter|invoke)>?\s*$/
-
-// A model that double-escaped structural quotes writes `\",\"key\":\"value\"`.
-// Inside an unfinished draft string, accept `\"` as its closing quote only
-// when a JSON delimiter and a plausible continuation follow.
-function draftQuoteCloses(text, q) {
-  let j = q + 1
-  while (j < text.length && /\s/.test(text[j])) j++
-  if (j >= text.length) return true
-  const ch = text[j]
-  if (ch === "}" || ch === "]") return true
-  if (ch !== "," && ch !== ":") return false
-  let k = j + 1
-  while (k < text.length && /\s/.test(text[k])) k++
-  if (k >= text.length) return true
-  const next = text.slice(k)
-  return next[0] === '"' || next.startsWith('\\"') || next[0] === "{" || next[0] === "[" || /^-?\d/.test(next) || /^(?:true|false|null)(?![A-Za-z])/.test(next)
-}
 
 function openJsonDraftPrefix(text) {
   let i = 0
   let expect = "value"
   let saw = false
-  let overEscaped = false
   const stack = []
   const parseString = () => {
     if (text[i] !== '"') return false
@@ -474,7 +455,6 @@ function openJsonDraftPrefix(text) {
       const ch = text[i++]
       if (ch === "\\") {
         if (i >= text.length) return false
-        if (text[i] === '"' && draftQuoteCloses(text, i)) { i++; overEscaped = true; return true }
         i++
         continue
       }
@@ -491,21 +471,14 @@ function openJsonDraftPrefix(text) {
   while (i < text.length) {
     const ch = text[i]
     if (/\s/.test(ch)) { i++; continue }
-    // A model that gave up on a draft may pad it with a run of closing tags
-    // (`</parameter>}` repeated) before writing the call again. Only a valid
-    // still-open draft may skip such filler; anything else is data. A draft
-    // recovered from double-escaped quotes needs a longer degenerate run
-    // ending in a bare closing tag, so ordinary short filler stays rejected.
+    // A model that gave up on a valid draft may pad it with a run of closing
+    // tags (`</parameter>}` repeated) before writing the call again. Closing
+    // tags never prove an escaped/unclosed string had ended, so only a plain
+    // valid draft prefix may use this restart; ambiguous escaped drafts stay text.
     if (ch === "<") {
-      const filler = text.slice(i)
-      const validFiller = (overEscaped ? DRAFT_FILLER_OVERESCAPED : DRAFT_FILLER).test(filler)
-      if (!validFiller || !saw || stack.length === 0 || !(expect === "key" || expect === "value" || expect === "commaOrEnd")) return false
-      overEscaped = false
-      return true
+      return DRAFT_FILLER.test(text.slice(i)) && saw && stack.length > 0 &&
+        (expect === "key" || expect === "value" || expect === "commaOrEnd")
     }
-    // Over-escaped structural quotes may leave a stray backslash before the
-    // opening quote of a key or value.
-    if (ch === "\\" && text[i + 1] === '"' && (expect === "key" || expect === "value")) { i++; continue }
     if (expect === "key") {
       const top = stack.at(-1)
       if (ch === "}") {
@@ -578,7 +551,7 @@ function openJsonDraftPrefix(text) {
     }
     return false
   }
-  return !overEscaped && saw && stack.length > 0 && (expect === "key" || expect === "value")
+  return saw && stack.length > 0 && (expect === "key" || expect === "value")
 }
 
 function nestedMarker(body, open) {
