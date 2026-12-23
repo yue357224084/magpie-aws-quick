@@ -643,6 +643,314 @@ describe("a conversation over several requests", () => {
     expect(three.custom_prompt).toContain("<client_tool_protocol>")
   })
 
+  test("a bridged reply that announces reading files is followed up once and its tool call returned", async () => {
+    const h = { headers: { "x-aws-quick-conversation": "s10" } }
+    const marker = '<client_tool_call>{"name":"read_file","arguments":{"path":"D:\\\\sop.md"}}</client_tool_call>'
+    const promised = "刚才走错方向了(加载了一个无关的技能),拉回来。你说改过配置了,我重新读一下文件再看现在的 agentrouter 到底写了什么。"
+    let sends = 0
+    const usage = { type: "turn_usage", payload: { input_tokens: 12, output_tokens: 5, cache_read_tokens: 3 } }
+    mock.state.script = () => {
+      sends++
+      return sends === 1
+        ? [{ type: "text_delta", payload: { delta: promised } }, usage, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+        : [{ type: "text_delta", payload: { delta: marker } }, usage, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+    }
+    const before = mock.state.turns.length
+    try {
+      const res = await (await post({ model: "smart", tools, messages: [system, { role: "user", content: "读一下 D:\\sop.md" }] }, h)).json()
+      expect(sends).toBe(2)
+      expect(res.choices[0].finish_reason).toBe("tool_calls")
+      expect(res.choices[0].message.content).toBe(promised)
+      expect(res.choices[0].message.tool_calls[0].function).toEqual({ name: "read_file", arguments: '{"path":"D:\\\\sop.md"}' })
+      expect(res.usage).toMatchObject({ prompt_tokens: 30, completion_tokens: 10, total_tokens: 40, prompt_tokens_details: { cached_tokens: 6 } })
+      const [first, second] = mock.state.turns.slice(before)
+      expect(second.thread_id).toBe(first.thread_id)
+      expect(second.custom_prompt).toBeNull()
+      expect(second.text).toContain("did not call a client tool")
+      expect(second.text).toEndWith("My client tools (* marks a required argument): read_file(path*: string).]")
+    } finally { mock.state.script = null }
+  })
+
+  test("the announced-action follow-up streams its tool call after the first prose", async () => {
+    const h = { headers: { "x-aws-quick-conversation": "s11" } }
+    const marker = '<client_tool_call>{"name":"read_file","arguments":{"path":"D:\\\\sop.md"}}</client_tool_call>'
+    let sends = 0
+    mock.state.script = () => {
+      sends++
+      return sends === 1
+        ? [{ type: "text_delta", payload: { delta: "我读一下文件。" } }, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+        : [{ type: "text_delta", payload: { delta: marker } }, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+    }
+    try {
+      const events = await sse(await post({ model: "smart", stream: true, tools, messages: [system, { role: "user", content: "读一下 D:\\sop.md" }] }, h))
+      expect(sends).toBe(2)
+      expect(events.map((e) => e.choices[0]?.delta?.content ?? "").join("")).toBe("我读一下文件。")
+      const call = events.find((e) => e.choices[0]?.delta?.tool_calls).choices[0].delta.tool_calls[0]
+      expect(call.function).toEqual({ name: "read_file", arguments: '{"path":"D:\\\\sop.md"}' })
+      expect(events.at(-1).choices[0].finish_reason).toBe("tool_calls")
+    } finally { mock.state.script = null }
+  })
+
+  test("a bridged reply that used Quick's own tools without a client call is followed up once", async () => {
+    const h = { headers: { "x-aws-quick-conversation": "s12" } }
+    const marker = '<client_tool_call>{"name":"read_file","arguments":{"path":"a.txt"}}</client_tool_call>'
+    let sends = 0
+    mock.state.script = () => {
+      sends++
+      return sends === 1
+        ? [
+            { type: "tool_start", payload: { tool_name: "web_search", tool_id: "q1", arguments: {} } },
+            { type: "tool_result", payload: { tool_name: "web_search", tool_id: "q1", result: "42", status: "success" } },
+            { type: "text_delta", payload: { delta: "结果是 42。" } },
+            { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} },
+          ]
+        : [{ type: "text_delta", payload: { delta: marker } }, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+    }
+    const before = mock.state.turns.length
+    try {
+      const res = await (await post({ model: "smart", tools, messages: [system, { role: "user", content: "看看项目" }] }, h)).json()
+      expect(sends).toBe(2)
+      expect(res.choices[0].finish_reason).toBe("tool_calls")
+      expect(res.choices[0].message.tool_calls[0].function.name).toBe("read_file")
+      expect(res.choices[0].message.reasoning_content).toContain("[Quick: web_search]")
+      const [first, second] = mock.state.turns.slice(before)
+      expect(second.thread_id).toBe(first.thread_id)
+      expect(second.custom_prompt).toBeNull()
+      expect(second.text).toContain("You used Amazon Quick's own tools")
+      // Detection uses the quick_tool event, not the optional reasoning line.
+      sends = 0
+      mock.state.script = () => {
+        sends++
+        return sends === 1
+          ? [
+              { type: "tool_start", payload: { tool_name: "read_file", tool_id: "q2", arguments: {} } },
+              { type: "text_delta", payload: { delta: "done" } },
+              { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} },
+            ]
+          : [{ type: "text_delta", payload: { delta: marker } }, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+      }
+      const hidden = await _internal.chatCompletions({
+        body: { model: "smart", tools, messages: [system, { role: "user", content: "看看项目" }] },
+        auth,
+        cfg: _internal.settings({ show_quick_tools: false }),
+        conversation: "s12b",
+      })
+      const hiddenBody = await hidden.json()
+      expect(sends).toBe(2)
+      expect(hiddenBody.choices[0].finish_reason).toBe("tool_calls")
+      expect(JSON.stringify(hiddenBody)).not.toContain("[Quick:")
+    } finally { mock.state.script = null }
+  })
+
+  test("the fallback follows up at most once and resends tool instructions next turn", async () => {
+    const h = { headers: { "x-aws-quick-conversation": "s13" } }
+    let sends = 0
+    mock.state.script = () => {
+      sends++
+      return [{ type: "text_delta", payload: { delta: "我读一下文件。" } }, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+    }
+    const hello = [system, { role: "user", content: "读一下 D:\\sop.md" }]
+    try {
+      const res = await (await post({ model: "smart", tools, messages: hello }, h)).json()
+      expect(sends).toBe(2)
+      expect(res.choices[0].finish_reason).toBe("stop")
+      expect(res.choices[0].message.content).toBe("我读一下文件。\n我读一下文件。")
+      const thread = mock.state.turns.at(-1).thread_id
+      expect(mock.state.turns.at(-2).thread_id).toBe(thread)
+      mock.state.script = null
+      await post({ model: "smart", tools, messages: [...hello, res.choices[0].message, { role: "user", content: "再试一次" }] }, h)
+      const last = mock.state.turns.at(-1)
+      expect(last.thread_id).toBe(thread)
+      expect(last.custom_prompt).toContain("<client_tool_protocol>")
+    } finally { mock.state.script = null }
+  })
+
+  test("a native web search enabled by the request does not trigger a follow-up", async () => {
+    const h = { headers: { "x-aws-quick-conversation": "s14" } }
+    let sends = 0
+    mock.state.script = () => {
+      sends++
+      return [
+        { type: "tool_start", payload: { tool_name: "web_search", tool_id: "q4", arguments: {} } },
+        { type: "tool_result", payload: { tool_name: "web_search", tool_id: "q4", result: "139000", status: "success" } },
+        { type: "text_delta", payload: { delta: "The population is 139,000." } },
+        { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} },
+      ]
+    }
+    const hello = [system, { role: "user", content: "Search the current population of Reykjavik." }]
+    try {
+      const res = await (await post({ model: "smart", web_search_enabled: true, tools, messages: hello }, h)).json()
+      expect(sends).toBe(1)
+      expect(res.choices[0].finish_reason).toBe("stop")
+      expect(res.choices[0].message.content).toBe("The population is 139,000.")
+      expect(res.choices[0].message.tool_calls).toBeUndefined()
+      const thread = mock.state.turns.at(-1).thread_id
+      mock.state.script = null
+      await post({ model: "smart", tools, messages: [...hello, res.choices[0].message, { role: "user", content: "thanks" }] }, h)
+      const next = mock.state.turns.at(-1)
+      expect(next.thread_id).toBe(thread)
+      expect(next.custom_prompt).toBeNull()
+    } finally { mock.state.script = null }
+  })
+
+  test("a completed reply quoting an announcement is not followed up", async () => {
+    const h = { headers: { "x-aws-quick-conversation": "s15" } }
+    let sends = 0
+    const report = '示例回复是："Let me read the file."；实际任务已完成，不需要再读取文件。'
+    mock.state.script = () => {
+      sends++
+      return [{ type: "text_delta", payload: { delta: report } }, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+    }
+    try {
+      const res = await (await post({ model: "smart", tools, messages: [system, { role: "user", content: "总结一下刚才的对话" }] }, h)).json()
+      expect(sends).toBe(1)
+      expect(res.choices[0].finish_reason).toBe("stop")
+      expect(res.choices[0].message.content).toBe(report)
+    } finally { mock.state.script = null }
+  })
+
+  test("a follow-up that writes a bare JSON call is parsed in non-streaming and streaming replies", async () => {
+    const body = { model: "smart", tools, messages: [system, { role: "user", content: "读一下 a.txt" }] }
+    const bare = '{"name":"read_file","arguments":{"path":"a.txt"}}'
+    const scripts = () => {
+      let sends = 0
+      mock.state.script = () => {
+        sends++
+        return sends === 1
+          ? [{ type: "text_delta", payload: { delta: "我读一下文件。" } }, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+          : [{ type: "text_delta", payload: { delta: bare } }, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+      }
+      return () => sends
+    }
+    try {
+      let count = scripts()
+      const res = await (await post(body, { headers: { "x-aws-quick-conversation": "s16" } })).json()
+      expect(count()).toBe(2)
+      expect(res.choices[0].finish_reason).toBe("tool_calls")
+      expect(res.choices[0].message.content).toBe("我读一下文件。")
+      expect(res.choices[0].message.tool_calls[0].function).toEqual({ name: "read_file", arguments: '{"path":"a.txt"}' })
+
+      count = scripts()
+      const events = await sse(await post({ ...body, stream: true }, { headers: { "x-aws-quick-conversation": "s16s" } }))
+      expect(count()).toBe(2)
+      expect(events.map((e) => e.choices[0]?.delta?.content ?? "").join("")).toBe("我读一下文件。")
+      const call = events.find((e) => e.choices[0]?.delta?.tool_calls).choices[0].delta.tool_calls[0]
+      expect(call.function).toEqual({ name: "read_file", arguments: '{"path":"a.txt"}' })
+      expect(events.at(-1).choices[0].finish_reason).toBe("tool_calls")
+    } finally { mock.state.script = null }
+  })
+
+  test("a failed follow-up keeps the first answer and discards its partial stream output", async () => {
+    const h = { headers: { "x-aws-quick-conversation": "s17" } }
+    const marker = '<client_tool_call>{"name":"read_file","arguments":{"path":"D:\\\\sop.md"}}</client_tool_call>'
+    let sends = 0
+    mock.state.script = () => {
+      sends++
+      return sends === 1
+        ? [{ type: "text_delta", payload: { delta: "我读一下文件。" } }, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+        : [{ type: "text_delta", payload: { delta: marker } }, { type: "stream_error", payload: { message: "synthetic cut after complete marker" } }]
+    }
+    try {
+      const events = await sse(await post({ model: "smart", stream: true, tools, messages: [system, { role: "user", content: "读一下 D:\\sop.md" }] }, h))
+      expect(sends).toBe(2)
+      expect(events.map((e) => e.choices[0]?.delta?.content ?? "").join("")).toBe("我读一下文件。")
+      expect(events.flatMap((e) => e.choices[0]?.delta?.tool_calls ?? [])).toEqual([])
+      expect(events.some((e) => e.error)).toBe(false)
+      expect(events.at(-1).choices[0].finish_reason).toBe("stop")
+    } finally { mock.state.script = null }
+  })
+
+  test("a file tool used to read an uploaded attachment is not followed up", async () => {
+    const h = { headers: { "x-aws-quick-conversation": "s19" } }
+    let sends = 0
+    mock.state.script = () => {
+      sends++
+      return [
+        { type: "tool_start", payload: { tool_name: "read_file", tool_id: "q5", arguments: {} } },
+        { type: "tool_result", payload: { tool_name: "read_file", tool_id: "q5", result: "summary", status: "success" } },
+        { type: "text_delta", payload: { delta: "Summary of the attached file." } },
+        { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} },
+      ]
+    }
+    try {
+      const res = await (await post({ model: "smart", tools, messages: [system, { role: "user", content: "x".repeat(70_000) }] }, h)).json()
+      expect(sends).toBe(1)
+      expect(res.choices[0].finish_reason).toBe("stop")
+      expect(res.choices[0].message.content).toBe("Summary of the attached file.")
+      expect(res.choices[0].message.tool_calls).toBeUndefined()
+      expect(mock.state.turns.at(-1).attachments).toHaveLength(1)
+    } finally { mock.state.script = null }
+  })
+
+  test("a follow-up that fails after partial text leaves no residue in stream or non-stream replies", async () => {
+    const body = { model: "smart", tools, messages: [system, { role: "user", content: "读一下 D:\\sop.md" }] }
+    const scripts = () => {
+      let sends = 0
+      mock.state.script = () => {
+        sends++
+        return sends === 1
+          ? [{ type: "text_delta", payload: { delta: "我读一下文件。" } }, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+          : [
+              { type: "thinking_delta", payload: { delta: "follow thought that must not leak" } },
+              { type: "text_delta", payload: { delta: "好的，我来调" } },
+              { type: "stream_error", payload: { message: "synthetic cut after partial follow-up" } },
+            ]
+      }
+      return () => sends
+    }
+    try {
+      let count = scripts()
+      const res = await (await post(body, { headers: { "x-aws-quick-conversation": "s20" } })).json()
+      expect(count()).toBe(2)
+      expect(res.choices[0].finish_reason).toBe("stop")
+      expect(res.choices[0].message.content).toBe("我读一下文件。")
+      expect(JSON.stringify(res.choices[0].message)).not.toContain("follow thought")
+      expect(JSON.stringify(res.choices[0].message)).not.toContain("好的，我来调")
+
+      count = scripts()
+      const events = await sse(await post({ ...body, stream: true }, { headers: { "x-aws-quick-conversation": "s20s" } }))
+      expect(count()).toBe(2)
+      const all = JSON.stringify(events)
+      expect(all).not.toContain("follow thought")
+      expect(all).not.toContain("好的，我来调")
+      expect(events.map((e) => e.choices[0]?.delta?.content ?? "").join("")).toBe("我读一下文件。")
+      expect(events.flatMap((e) => e.choices[0]?.delta?.tool_calls ?? [])).toEqual([])
+      expect(events.at(-1).choices[0].finish_reason).toBe("stop")
+    } finally { mock.state.script = null }
+  })
+
+  test("a blocked or usage-limited follow-up does not leak into non-stream or stream replies", async () => {
+    const body = { model: "smart", tools, messages: [system, { role: "user", content: "读一下 D:\\sop.md" }] }
+    const replies = ["That content did not pass our automated check.", "You've reached your usage limit. Check your profile for details."]
+    for (const [i, reply] of replies.entries()) {
+      for (const stream of [false, true]) {
+        let sends = 0
+        mock.state.script = () => {
+          sends++
+          return sends === 1
+            ? [{ type: "text_delta", payload: { delta: "我读一下文件。" } }, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+            : [{ type: "text_delta", payload: { delta: reply } }, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+        }
+        const h = { headers: { "x-aws-quick-conversation": `s18-${i}-${stream}` } }
+        try {
+          if (stream) {
+            const events = await sse(await post({ ...body, stream: true }, h))
+            expect(sends).toBe(2)
+            expect(events.map((e) => e.choices[0]?.delta?.content ?? "").join("")).toBe("我读一下文件。")
+            expect(JSON.stringify(events)).not.toContain(reply)
+            expect(events.some((e) => e.error)).toBe(false)
+            expect(events.at(-1).choices[0].finish_reason).toBe("stop")
+          } else {
+            const res = await (await post(body, h)).json()
+            expect(sends).toBe(2)
+            expect(res.choices[0].finish_reason).toBe("stop")
+            expect(res.choices[0].message.content).toBe("我读一下文件。")
+          }
+        } finally { mock.state.script = null }
+      }
+    }
+  })
+
   test("a request without tools in the middle does not take the thread of the turns with tools", async () => {
     const h = { headers: { "x-aws-quick-conversation": "s9" } }
     const hello = [system, { role: "user", content: "hello" }]

@@ -220,6 +220,35 @@ export function refusesTools(text) {
   return REFUSALS.some((re) => re.test(opening))
 }
 
+// A bridge reply that ends without a call but says it is about to use a local
+// tool ("我读一下文件", "Let me read the file"): the model likely stopped
+// before writing the call marker. Only a sentence/clause that announces a
+// next action counts, not a report of something already done, a quoted mention
+// or a refusal.
+const CN_ACTION = "(?:阅读|读取|查看|检查|查找|搜索|打开|扫描|分析|运行|执行|列出|读(?![取者])|看|查(?![看找]))(?![不没到过完得了后着])"
+const CN_OBJECT = "(?:文件|代码|项目|仓库|目录|文件夹|日志|文档|脚本|命令|配置|内容)"
+const CN_PREFIX = "(?:先|来|去|再|又|重新|现在|马上|这就|接下来|会|将|要|准备|打算|需要|仔细|认真|简单|快速)"
+const CN_SOFT = "(?:一下|下|一遍|看看|读读)"
+const CN_PROMISE = `(?:让我(?:${CN_PREFIX}){0,3}${CN_ACTION}(?:${CN_SOFT})?|(?:我们|我)(?:(?:${CN_PREFIX}){1,3}${CN_ACTION}(?:${CN_SOFT})?|${CN_ACTION}${CN_SOFT}))`
+const PROMISES_CN = new RegExp(
+  `(?:^|[。！？!?；;.\\n,，])\\s*${CN_PROMISE}(?![了过])[^。！？\\n]{0,30}?${CN_OBJECT}(?!后)`,
+)
+const PROMISES_CN_BARE = new RegExp(
+  `^(?:好的?|嗯|OK|Okay|当然|没问题)[，,。.!！\\s]*?(?:(?:让?我|我们?)(?:${CN_PREFIX}){0,2})?${CN_ACTION}${CN_SOFT}(?!了)`,
+  "i",
+)
+const PROMISES_EN = /(?:^|[。！？!?；;.\n,，])\s*\b(?:I(?:'ll| will| am going to|'m going to| need to| should| must)|Let me|I'd better)\s+(?:first\s+|quickly\s+|just\s+|now\s+|go ahead and\s+)?(?:read|re-?read|check|re-?check|look at|look into|inspect|re-?inspect|open|reopen|examine|review|search|grep|scan|explore|list|run|execute|test|reload)\b[^.\n]{0,60}\b(?:files?|code(?:base)?|project|repo(?:sitory)?|director(?:y|ies)|folders?|logs?|docs?|documents?|commands?|scripts?|config(?:uration)?|workspace)\b/i
+const PROMISES_EN_BARE = /^(?:okay|ok|sure|alright)[,.\s-]*\b(?:I(?:'ll| will| am going to|'m going to)|Let me)\s+(?:first\s+|quickly\s+|just\s+)?(?:read|check|look|inspect|open|search|grep|scan|explore|run|execute|test)\b/i
+const PROMISE_LENGTH = 500
+const PROMISE_BLOCK = /(?:^|\n)\s*(?:[-*•]|\d+[.)、]|#{1,6}\s)/
+
+export function promisesToolUse(text) {
+  const t = String(text ?? "").trim()
+  if (!t || t.length > PROMISE_LENGTH || refusesTools(t)) return false
+  if (/[?？]\s*$/.test(t) || PROMISE_BLOCK.test(t) || t.includes("```")) return false
+  return PROMISES_CN.test(t) || PROMISES_CN_BARE.test(t) || PROMISES_EN.test(t) || PROMISES_EN_BARE.test(t)
+}
+
 // On a long thread Amazon Quick may no longer show the model the tool
 // description it was given at the start: the note of a continued thread's
 // message names the tools too, with their arguments where they fit.
@@ -292,6 +321,21 @@ function envelopesOf(value) {
 // nested structure is not. Shared by complete and streamed tool replies.
 const TRAILING_TAGS = /^(?:\s*<\/(?:parameter|invoke)>?)*\s*$/
 
+// A quote inside a JSON string is its closer only when a JSON delimiter (with
+// a plausible JSON continuation after it) or the end of the payload follows.
+function quoteClosesJson(text, i) {
+  let j = i + 1
+  while (j < text.length && (/\s/.test(text[j]) || ")）\\".includes(text[j]))) j++
+  if (j >= text.length) return true
+  if (text[j] === "<") return TRAILING_TAGS.test(text.slice(j))
+  if (!",}]:".includes(text[j])) return false
+  let k = j + 1
+  while (k < text.length && (/\s/.test(text[k]) || ")）\\".includes(text[k]))) k++
+  if (text[j] === "}" || text[j] === "]") return k >= text.length || text[k] !== '"'
+  if (k >= text.length || text[k] === "<") return true
+  return /^(?:["{\[\]}]|-?\d|true\b|false\b|null\b)/.test(text.slice(k))
+}
+
 function repairJson(text) {
   let out = ""
   const stack = []
@@ -308,7 +352,15 @@ function repairJson(text) {
           continue
         }
         escaped = true
-      } else if (ch === '"') inString = false
+      } else if (ch === '"') {
+        // A quote the model did not escape inside prose (`引用的"硬约束数字"，`)
+        // is content unless a JSON delimiter or the end follows it.
+        if (quoteClosesJson(text, i)) inString = false
+        else {
+          out += '\\"'
+          continue
+        }
+      }
       out += ch.charCodeAt(0) < 32 ? JSON.stringify(ch).slice(1, -1) : ch
       continue
     }
@@ -354,7 +406,8 @@ function repairedLeading(body) {
   return value === undefined ? null : { value, end: body.length }
 }
 
-// Only restart on a marker outside strings. A marker in file contents is data.
+// Only restart on a marker outside strings. A marker in file contents or an
+// unfinished argument string is data.
 function lastOutsideMarker(body, open) {
   let quoted = false
   let escaped = false
@@ -363,7 +416,10 @@ function lastOutsideMarker(body, open) {
     if (!quoted && body.startsWith(open, i)) last = i
     if (escaped) escaped = false
     else if (quoted && body[i] === "\\") escaped = true
-    else if (body[i] === '"') quoted = !quoted
+    else if (body[i] === '"') {
+      if (!quoted) quoted = true
+      else if (quoteClosesJson(body, i)) quoted = false
+    }
   }
   return last
 }
@@ -375,7 +431,10 @@ function closingMarker(text, close, from) {
     if (!quoted && text.startsWith(close, i)) return i
     if (escaped) escaped = false
     else if (quoted && text[i] === "\\") escaped = true
-    else if (text[i] === '"') quoted = !quoted
+    else if (text[i] === '"') {
+      if (!quoted) quoted = true
+      else if (quoteClosesJson(text, i)) quoted = false
+    }
   }
   return -1
 }

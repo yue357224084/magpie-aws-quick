@@ -437,7 +437,12 @@ export function chat({ session, cfg, input, signal, onEvent }) {
           // Amazon Quick's own tool (a web search, a file it reads) runs on
           // its side and may take minutes with nothing written: its name is
           // shown with the thinking, so the turn is seen to move
-          if (!known && cfg.showQuickTools && tc.name) think(`${thought && !thought.endsWith("\n") ? "\n" : ""}[Quick: ${tc.name}]\n`)
+          if (!known && tc.name) {
+            if (cfg.showQuickTools) think(`${thought && !thought.endsWith("\n") ? "\n" : ""}[Quick: ${tc.name}]\n`)
+            // The bridge watches these: a bridged turn that only used Quick's
+            // own tools and made no client call gets one follow-up.
+            emit({ type: "quick_tool", name: tc.name })
+          }
           return
         }
         case "tool_arguments":

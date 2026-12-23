@@ -1,6 +1,6 @@
 {
   "name": "magpie-aws-quick",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Amazon Quick provider for Agent2API and Magpie, based on DaBinBinah's bridge with safer retries and repaired tool calls. 非官方。",
   "type": "module",
   "main": "./opencode.mjs",

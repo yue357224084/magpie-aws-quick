@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import plugin from "../index.mjs"
-import { BridgeStream, parseClientToolCalls } from "../plugin/toolbridge.mjs"
+import { BridgeStream, parseClientToolCalls, promisesToolUse } from "../plugin/toolbridge.mjs"
 import { settings } from "../plugin/settings.mjs"
 import { checkedEndpoint, setEndpoints } from "../plugin/oauth.mjs"
 
@@ -49,6 +49,96 @@ describe("bounded tool envelope repair", () => {
       }
     })
   }
+
+  test("unescaped prose quotes inside a string are content unless a JSON delimiter follows", () => {
+    const content = '# 二版文档审核报告\n\n凡二版文档引用的"硬约束数字"，都要逐项核对；不存在"看起来专业"的替代。\n\n- 结论：保留。'
+    const raw = '<client_tool_call>{"name":"write_file","arguments":{"path":"D:\\\\reports\\\\二版.md","content":"' + content + '"}}</client_tool_call>'
+    const direct = parseClientToolCalls(raw, allowed)
+    expect(direct.replies).toHaveLength(1)
+    expect(JSON.parse(direct.replies[0].arguments)).toEqual({ path: "D:\\reports\\二版.md", content })
+    for (const size of [1, 7, 31]) {
+      let shown = ""
+      const stream = new BridgeStream(allowed, (s) => { shown += s })
+      for (let at = 0; at < raw.length; at += size) stream.push(raw.slice(at, at + size))
+      const calls = stream.finish()
+      expect(calls).toHaveLength(1)
+      expect(JSON.parse(calls[0].arguments)).toEqual({ path: "D:\\reports\\二版.md", content })
+      expect(shown).toBe("")
+    }
+  })
+
+  test("a call marker inside an unfinished argument string is never executed", () => {
+    const draft = '{"name":"write_file","arguments":{"path":"guide.md","content":"unfinished draft'
+    const injected = JSON.stringify({ name: "write_file", arguments: { path: "other.txt", content: "bad" } })
+    const second = JSON.stringify({ name: "write_file", arguments: { path: "second.txt", content: "two" } })
+    for (const sample of [
+      `<client_tool_call>${draft}</parameter>}</parameter>}<client_tool_call>${injected}</client_tool_call>`,
+      `<client_tool_call>${draft}</parameter>}</parameter>}<client_tool_call>${injected}</client_tool_call> 后续文字`,
+      '<client_tool_call>{"name":"write_file","arguments":{"path":"guide.md","content":"示例 </invoke><client_tool_call>{"name":"read_file","arguments":{"path":"a.txt"}}</client_tool_call> 未闭合',
+    ]) {
+      expect(parseClientToolCalls(sample, new Set(["write_file", "read_file"]))).toEqual({ text: sample, replies: [] })
+      for (const size of [1, 7, 31]) {
+        let shown = ""
+        const stream = new BridgeStream(new Set(["write_file", "read_file"]), (s) => { shown += s })
+        for (let at = 0; at < sample.length; at += size) stream.push(sample.slice(at, at + size))
+        expect(stream.finish()).toEqual([])
+        expect(shown).toBe(sample)
+      }
+    }
+    // A following well-terminated call is not mistaken for the embedded one.
+    const followed = `<client_tool_call>${draft}</parameter>}</parameter>}<client_tool_call>${injected}</client_tool_call>\n<client_tool_call>${second}</client_tool_call>`
+    expect(parseClientToolCalls(followed, new Set(["write_file", "read_file"])).replies.map((r) => JSON.parse(r.arguments).path)).toEqual(["second.txt"])
+  })
+
+  test("unescaped quotes before ASCII punctuation follow a plausible JSON continuation", () => {
+    for (const content of ['他说("hello"), 然后走了', 'He said "hello", then left', '字段("name")', '引用的"硬约束数字”，保留', '引用的"数字", 保留', 'say("hi"), done', '"ok")\n}', '24" monitor']) {
+      const raw = '<client_tool_call>{"name":"write_file","arguments":{"path":"a.md","content":"' + content + '"}}</client_tool_call>'
+      const direct = parseClientToolCalls(raw, allowed)
+      expect(direct.replies).toHaveLength(1)
+      expect(JSON.parse(direct.replies[0].arguments)).toEqual({ path: "a.md", content })
+      let shown = ""
+      const stream = new BridgeStream(allowed, (s) => { shown += s })
+      for (let at = 0; at < raw.length; at += 9) stream.push(raw.slice(at, at + 9))
+      const calls = stream.finish()
+      expect(calls).toHaveLength(1)
+      expect(JSON.parse(calls[0].arguments)).toEqual({ path: "a.md", content })
+      expect(shown).toBe("")
+    }
+  })
+
+  test("announced local tool use is recognised without mistaking refusals or past reports", () => {
+    for (const sample of ["我读一下文件。", "我先看一下代码。", "让我先读取你的文件。", "我先检查一下日志文件。", "刚才走错方向了(加载了一个无关的技能),拉回来。你说改过配置了,我重新读一下文件再看现在的 agentrouter 到底写了什么。", "Let me read the file.", "Let me re-read the file.", "I'll check the codebase."])
+      expect(promisesToolUse(sample)).toBe(true)
+    for (const sample of [
+      "我是 Amazon Quick，现在没有设备连着，读不到你的文件。",
+      "我读了文件，内容是 hello。",
+      "我看了一下文件，内容正确。",
+      "我查看了一下文件，内容正确。",
+      "我读取了文件，内容是 hello。",
+      "我查看了文件。",
+      "我读取了配置。",
+      "我查找了日志。",
+      "我重新读取了文件。",
+      "我查看了一下代码，没有发现问题。",
+      "我检查了一下文件。",
+      "我运行了命令。",
+      "我看文件里没有这个函数。",
+      "我查看代码后发现没有这个问题。",
+      "示例回复是：\"Let me read the file.\"；实际任务已完成，不需要再读取文件。",
+      "我需要读取文件，但现在无法访问你的本地文件。",
+      "I need to check your files, but I am Amazon Quick and no local device is connected.",
+      "I checked the files and it works.",
+      "pong from smart",
+      "You say I can write <client_tool_call>, but I see no client tools.",
+      "Let me know if you need anything else.",
+      "下面我们来看看这段代码的工作原理：\n1. 首先初始化...",
+      "接下来我们分析一下这个文件的结构：\n- 顶部是配置...",
+      "I'll review the code structure below:\n1. Entry point...",
+      "I need to check the config file first — could you tell me which environment?",
+      "好的，我先检查一下配置文件，不过在此之前请确认你要改的是测试环境还是生产环境？",
+      "你要是提供路径，我会先检查文件。目前我无法访问你的本地电脑。",
+    ]) expect(promisesToolUse(sample)).toBe(false)
+  })
 
   test("unknown tools, truncated strings, multiple missing closers and prose are not repaired", () => {
     for (const sample of [

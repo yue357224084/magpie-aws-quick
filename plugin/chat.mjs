@@ -7,7 +7,7 @@ import { UPSTREAM_PROMPT_OVERRIDE, isSystemMessage, languageNote, lastUserText, 
 import * as files from "./files.mjs"
 import * as qbs from "./qbs.mjs"
 import { ThreadStore, digest, messageKey } from "./threads.mjs"
-import { BridgeStream, TOOL_DETAILS, TOOL_REMINDER, argumentProblems, buildToolBridgePrompt, parseClientToolCalls, parseToolChoice, refusesTools, requestedToolNames, toolIndex, toolReminder, toolSchemas } from "./toolbridge.mjs"
+import { BridgeStream, TOOL_DETAILS, TOOL_REMINDER, argumentProblems, buildToolBridgePrompt, parseClientToolCalls, parseToolChoice, promisesToolUse, refusesTools, requestedToolNames, toolIndex, toolReminder, toolSchemas } from "./toolbridge.mjs"
 import { UpstreamError, chat, frameBytes, sessionFromAuth, userMessage } from "./upstream.mjs"
 import { isGatewayProvider } from "./wire.mjs"
 
@@ -118,6 +118,9 @@ const wireToolCall = (r, index) => ({
   type: "function",
   function: { name: r.name, arguments: r.arguments },
 })
+
+const joinText = (first, second) =>
+  !first ? second : !second ? first : /\s$/.test(first) || /^\s/.test(second) ? first + second : `${first}\n${second}`
 
 // Reads a chat completions body into what one upstream turn needs. `input`
 // is the turn as a new thread would get it, before it is fitted to a frame.
@@ -286,7 +289,7 @@ export async function compose(turn, { auth, cfg, session, thread, threadId, sign
 // What a continued thread is told on its next turn: how many turns ago it
 // was given its instructions, whether it answered tool results without a
 // call, and what was wrong with the arguments of the calls it made.
-function afterTurn(turn, thread, composed, text) {
+function afterTurn(turn, thread, composed, text, quickTool = false) {
   if (!turn.bridge) return {}
   let calls = parseClientToolCalls(text, turn.bridgeAllowed, turn.schemas).replies
   if (!turn.parallel) calls = calls.slice(0, 1)
@@ -294,9 +297,11 @@ function afterTurn(turn, thread, composed, text) {
   const found = calls.flatMap((c) => argumentProblems(c, turn.schemas.get(c.name)).map((p) => `${c.name}: ${p}`))
   return {
     since: composed.instructed ? 0 : (thread?.since ?? 0) + 1,
-    // or one that speaks of the call marker, or refuses as Amazon Quick,
-    // without making a call: it has likely lost sight of the tools
-    drifted: !calls.length && (fresh.some((m) => m?.role === "tool") || /client_tool_call/i.test(text) || refusesTools(text)),
+    // an answer to tool results, one that used Quick's own tools instead of
+    // ours, one that only announced a local action, or one that speaks of the
+    // call marker or refuses as Amazon Quick, without making a call: it has
+    // likely lost sight of the tools
+    drifted: !calls.length && (quickTool || promisesToolUse(text) || fresh.some((m) => m?.role === "tool") || /client_tool_call/i.test(text) || refusesTools(text)),
     problems: found.length
       ? `[Note from my agent: in your last reply, ${found.join("; ")}. Check each call's arguments against the tool's parameters before calling it again.]`
       : "",
@@ -305,13 +310,30 @@ function afterTurn(turn, thread, composed, text) {
 
 async function complete(turn, run) {
   let reasoning = ""
+  let followReasoning = ""
+  let stage = "first"
   const res = await run((event) => {
-    if (event.type === "reasoning") reasoning += event.text
+    if (event.type === "follow_start") {
+      stage = "follow"
+      return
+    }
+    if (event.type === "reasoning") {
+      if (stage === "follow") followReasoning += event.text
+      else reasoning += event.text
+    }
   })
+  if (res.followup) reasoning += followReasoning
   let text = res.text
   let calls = []
   if (turn.bridge) {
-    ;({ text, replies: calls } = parseClientToolCalls(text, turn.bridgeAllowed, turn.schemas))
+    if (res.followup) {
+      const first = parseClientToolCalls(res.followup.first, turn.bridgeAllowed, turn.schemas)
+      const follow = parseClientToolCalls(res.followup.text, turn.bridgeAllowed, turn.schemas)
+      text = joinText(first.text, follow.text)
+      calls = [...first.replies, ...follow.replies]
+    } else {
+      ;({ text, replies: calls } = parseClientToolCalls(text, turn.bridgeAllowed, turn.schemas))
+    }
     if (!turn.parallel) calls = calls.slice(0, 1)
   }
   if (!text.trim() && !calls.length) return errorResponse(502, "upstream_error", "upstream returned no text or tool calls")
@@ -378,8 +400,10 @@ function stream(turn, run, abort, headerWaitMs = 0) {
   let sawText = false
   let held = ""
   let holding = true
+  let lastChar = ""
   const write = (t) => {
     sawText = true
+    lastChar = t.at(-1) ?? lastChar
     chunk({ content: t })
   }
   const text = (t) => {
@@ -396,18 +420,67 @@ function stream(turn, run, abort, headerWaitMs = 0) {
     if (held) write(held)
     held = ""
   }
-  const bridge = turn.bridge ? new BridgeStream(turn.bridgeAllowed, text, turn.schemas) : null
+  const firstBridge = turn.bridge ? new BridgeStream(turn.bridgeAllowed, text, turn.schemas) : null
+  // The follow-up runs as its own stage: its output is buffered until the
+  // follow-up turn succeeds, so a failed follow-up leaves no ghost reasoning,
+  // text or tool call in the stream. A fresh BridgeStream also lets a bare
+  // JSON follow-up be read from its first character.
+  let stage = "first"
+  let firstCalls = []
+  let followStage = null
+  const finishFirst = () => {
+    if (stage !== "first") return
+    firstCalls = firstBridge ? firstBridge.finish() : []
+    stage = "done"
+  }
+  const startFollow = () => {
+    finishFirst()
+    followStage = {
+      bridge: turn.bridge ? new BridgeStream(turn.bridgeAllowed, (t) => { followStage.text += t }, turn.schemas) : null,
+      text: "",
+      reasoning: "",
+    }
+    stage = "follow"
+  }
 
   run((event) => {
+    if (event.type === "follow_start") {
+      startFollow()
+      return
+    }
+    if (stage === "follow") {
+      if (!event.text) return
+      if (event.type === "reasoning") {
+        followStage.reasoning += event.text
+        return
+      }
+      if (event.type !== "text") return
+      if (followStage.bridge) followStage.bridge.push(event.text)
+      else followStage.text += event.text
+      return
+    }
     if (!event.text) return
     if (event.type === "reasoning") return chunk({ reasoning_content: event.text })
     if (event.type !== "text") return
-    if (bridge) bridge.push(event.text)
+    if (firstBridge) firstBridge.push(event.text)
     else text(event.text)
   })
     .then((res) => {
-      let calls = bridge ? bridge.finish() : []
-      release()
+      let calls
+      if (res.followup && followStage) {
+        const followCalls = followStage.bridge ? followStage.bridge.finish() : []
+        if (followStage.reasoning) chunk({ reasoning_content: followStage.reasoning })
+        release()
+        if (followStage.text) {
+          const sep = sawText && lastChar && !/\s/.test(lastChar) && !/^\s/.test(followStage.text) ? "\n" : ""
+          write(sep + followStage.text)
+        }
+        calls = [...firstCalls, ...followCalls]
+      } else {
+        finishFirst()
+        release()
+        calls = firstCalls
+      }
       if (!turn.parallel) calls = calls.slice(0, 1)
       if (!sawText && !calls.length) throw new UpstreamError("upstream", "upstream returned no text or tool calls")
       calls.forEach((c, i) => chunk({ tool_calls: [wireToolCall(c, i)] }))
@@ -472,6 +545,8 @@ export async function chatCompletions({ body, auth, cfg, signal, conversation = 
   // a request without tools (a title, a check on whether the task is done)
   // is a side request: it does not take the thread of the turns with tools
   const lane = turn.allowed.size ? "tools" : "plain"
+  // At most one automatic follow-up per request, even across a fresh-thread retry.
+  let followUps = 0
   const attempt = async (thread) => {
     let threadId = thread?.id ?? uuid()
     let composed
@@ -491,7 +566,15 @@ export async function chatCompletions({ body, auth, cfg, signal, conversation = 
       let heard = false
       let sawText = false
       let reasoning = ""
+      let usedQuickTool = false
+      const expectedQuickTool = (name) => {
+        const tool = String(name ?? "").trim()
+        if (turn.input.webSearch && /^web[_-]?search$/i.test(tool)) return true
+        if (composed.input.attachments?.length && /(?:file|read|attach|document|pdf|image|sheet)/i.test(tool)) return true
+        return false
+      }
       const listen = (event) => {
+        if (event?.type === "quick_tool" && !expectedQuickTool(event.name)) usedQuickTool = true
         if (event?.text) {
           heard = true
           if (event.type === "reasoning") reasoning += event.text
@@ -508,11 +591,11 @@ export async function chatCompletions({ body, auth, cfg, signal, conversation = 
           composed = await compose(turn, { auth, cfg: smaller, session, thread, threadId, signal: abort.signal })
           return send(composed.input, listen)
         })
-      const sendWithContinuation = async () => {
+      const sendWithContinuation = async (initial = composed.input) => {
         const maxCont = cfg.streamContinuations ?? 1
         const stallMs = cfg.thinkOnlyStallMs ?? 4 * 60_000
         const startedAt = Date.now()
-        let current = composed.input
+        let current = initial
         for (let cont = 0; ; cont++) {
           try {
             return await sendTurn(current)
@@ -529,7 +612,7 @@ export async function chatCompletions({ body, auth, cfg, signal, conversation = 
               reasoning += note
               listen({ type: "reasoning", text: note })
               current = {
-                ...composed.input,
+                ...current,
                 threadId,
                 resume: true,
                 systemPrompt: "",
@@ -554,13 +637,66 @@ export async function chatCompletions({ body, auth, cfg, signal, conversation = 
           }
         }
       }
+      const checkReply = (reply) => {
+        // a thread that was told the allowance is used up is not gone on with
+        if (usageLimitReply(reply.text)) throw new UpstreamError("usage_limit", `it answered "${reply.text.trim()}"`)
+        if (contentBlockedReply(reply.text)) throw new UpstreamError("blocked", reply.text.trim())
+      }
       try {
         // Policy refusals are final: never resend them to a fresh thread.
-        const res = await sendWithContinuation()
-        // a thread that was told the allowance is used up is not gone on with
-        if (usageLimitReply(res.text)) throw new UpstreamError("usage_limit", `it answered "${res.text.trim()}"`)
-        if (contentBlockedReply(res.text)) throw new UpstreamError("blocked", res.text.trim())
-        if (cfg.stateful) threads.commit({ id: threadId, account, session: conversation, lane, custom: composed.custom, ...afterTurn(turn, thread, composed, res.text) }, keys)
+        let res = await sendWithContinuation()
+        checkReply(res)
+        // A bridged turn that used Quick's own tools or announced a local
+        // action but wrote no client call is followed up once on the same
+        // thread; a second miss is returned as it is (no loop).
+        if (turn.bridge && followUps < 1 && !parseClientToolCalls(res.text, turn.bridgeAllowed, turn.schemas).replies.length) {
+          const promised = promisesToolUse(res.text)
+          if ((usedQuickTool || promised) && !abort.signal.aborted) {
+            followUps++
+            const first = res
+            const why = usedQuickTool
+              ? "You used Amazon Quick's own tools, which run on the remote service and cannot see my files or machine"
+              : "You said you would inspect my files or machine, but your reply did not call a client tool"
+            const followInput = {
+              ...composed.input,
+              threadId,
+              resume: true,
+              systemPrompt: "",
+              attachments: undefined,
+              reminder: toolReminder(turn.index),
+              prompt: `${why}. Use my client tools on my machine now: write one client tool call as plain text with the <client_tool_call>{"name":"TOOL_NAME","arguments":{...}}</client_tool_call> marker, and nothing else in this reply.`,
+            }
+            sawText = false
+            reasoning = ""
+            onEvent({ type: "follow_start" })
+            try {
+              const follow = await sendWithContinuation(followInput)
+              checkReply(follow)
+              res = {
+                ...follow,
+                text: joinText(first.text, follow.text),
+                usage: {
+                  prompt: first.usage.prompt + follow.usage.prompt,
+                  completion: first.usage.completion + follow.usage.completion,
+                  total: first.usage.total + follow.usage.total,
+                  cacheRead: first.usage.cacheRead + follow.usage.cacheRead,
+                  cacheWrite: first.usage.cacheWrite + follow.usage.cacheWrite,
+                  model: follow.usage.model || first.usage.model,
+                },
+                followup: { first: first.text, text: follow.text },
+              }
+            } catch (e) {
+              if (abort.signal.aborted || !String(first.text ?? "").trim()) throw e
+              // Best effort: keep the first answer (even if the follow-up hit
+              // a refusal or allowance), but do not continue the server thread
+              // that saw an unanswered follow-up question.
+              threads.drop(thread)
+              settle()
+              return first
+            }
+          }
+        }
+        if (cfg.stateful) threads.commit({ id: threadId, account, session: conversation, lane, custom: composed.custom, ...afterTurn(turn, thread, composed, res.text, usedQuickTool) }, keys)
         settle()
         return res
       } catch (e) {
