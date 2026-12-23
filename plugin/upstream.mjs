@@ -356,6 +356,15 @@ export function chat({ session, cfg, input, signal, onEvent }) {
       sent.add(tc.id)
       emit({ type: "tool_call", toolCall: { ...tc } })
     }
+    const effectiveArgs = (tc) => {
+      if (tc.arguments.trim()) return tc.arguments
+      const partial = (partialArgs.get(tc.id) ?? "").trim()
+      if (!partial) return "{}"
+      try { return JSON.parse(partial) !== undefined ? partial : "{}" } catch { return "{}" }
+    }
+    const emitQuickTool = (tc) => {
+      if (quickTools.has(tc.id)) emit({ type: "quick_tool", id: tc.id, name: tc.name, arguments: effectiveArgs(tc) })
+    }
     const emitOrUpdate = (tc) => (sent.has(tc.id) ? emit({ type: "tool_call_update", toolCall: { ...tc } }) : emitTool(tc))
 
     const getTool = (id, name) => {
@@ -443,7 +452,7 @@ export function chat({ session, cfg, input, signal, onEvent }) {
             // The bridge watches these: a bridged turn that only used Quick's
             // own tools and made no client call gets one follow-up.
             quickTools.add(tc.id)
-            emit({ type: "quick_tool", id: tc.id, name: tc.name, arguments: tc.arguments || "{}" })
+            emitQuickTool(tc)
           }
           return
         }
@@ -451,14 +460,26 @@ export function chat({ session, cfg, input, signal, onEvent }) {
         case "tool_arguments_edited": {
           const tc = getTool(toolId(p), p.tool_name)
           if (present(p.arguments)) tc.arguments = argumentString(p.arguments)
-          if (quickTools.has(tc.id)) emit({ type: "quick_tool", id: tc.id, name: tc.name, arguments: tc.arguments || "{}" })
+          emitQuickTool(tc)
           emitOrUpdate(tc)
           return
         }
         case "tool_progress": {
           const id = toolId(p)
           const delta = p.input_delta || p.progress?.input_delta
-          if (id && typeof delta === "string" && delta) partialArgs.set(id, (partialArgs.get(id) ?? "") + delta)
+          if (id && typeof delta === "string" && delta) {
+            const partial = (partialArgs.get(id) ?? "") + delta
+            partialArgs.set(id, partial)
+            const tc = getTool(id, p.tool_name)
+            if (quickTools.has(tc.id) && !tc.arguments.trim()) {
+              try {
+                if (JSON.parse(partial.trim()) !== undefined) {
+                  tc.arguments = partial.trim()
+                  emitQuickTool(tc)
+                }
+              } catch {}
+            }
+          }
           return
         }
         case "tool_result": {
@@ -466,7 +487,7 @@ export function chat({ session, cfg, input, signal, onEvent }) {
           if (present(p.arguments)) tc.arguments = argumentString(p.arguments)
           tc.result = p.error ? String(p.error) : rawText(p.result)
           tc.status = p.error ? "error" : String(p.status ?? "")
-          if (quickTools.has(tc.id)) emit({ type: "quick_tool", id: tc.id, name: tc.name, arguments: tc.arguments || "{}" })
+          emitQuickTool(tc)
           emitTool(tc)
           return
         }
@@ -474,14 +495,14 @@ export function chat({ session, cfg, input, signal, onEvent }) {
           const tc = getTool(toolId(p), p.tool_name)
           tc.status = "error"
           tc.result = String(p.error || p.message || "")
-          if (quickTools.has(tc.id)) emit({ type: "quick_tool", id: tc.id, name: tc.name, arguments: tc.arguments || "{}" })
+          emitQuickTool(tc)
           emitTool(tc)
           return
         }
         case "tool_complete": {
           const tc = getTool(toolId(p), p.tool_name)
           if (!tc.status) tc.status = "complete"
-          if (quickTools.has(tc.id)) emit({ type: "quick_tool", id: tc.id, name: tc.name, arguments: tc.arguments || "{}" })
+          emitQuickTool(tc)
           emitTool(tc)
           return
         }

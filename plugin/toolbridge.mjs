@@ -228,22 +228,25 @@ export function refusesTools(text) {
 const CN_ACTION = "(?:阅读|读取|查看|检查|查找|搜索|打开|扫描|分析|运行|执行|列出|读(?![取者])|看|查(?![看找]))(?![不没到过完得了后着])"
 const CN_OBJECT = "(?:文件|代码|项目|仓库|目录|文件夹|日志|文档|脚本|命令|配置|内容)"
 const CN_PREFIX = "(?:先|来|去|再|又|重新|现在|马上|这就|接下来|会|将|要|准备|打算|需要|仔细|认真|简单|快速)"
-const CN_SOFT = "(?:一下|下|一遍|看看|读读)"
+const CN_SOFT = "(?:一下|下|一遍|看看|读读|看|读)"
 const CN_PROMISE = `(?:让我(?:${CN_PREFIX}){0,3}${CN_ACTION}(?:${CN_SOFT})?|(?:我们|我)(?:(?:${CN_PREFIX}){1,3}${CN_ACTION}(?:${CN_SOFT})?|${CN_ACTION}${CN_SOFT}))`
 const PROMISES_CN = new RegExp(
-  `(?:^|[。！？!?；;.\\n,，])\\s*${CN_PROMISE}(?![了过])[^。！？\\n]{0,30}?${CN_OBJECT}(?!后)`,
+  `(?:^|[。！？!?；;.\\n,，])\\s*(?:那|那么|现在)?\\s*${CN_PROMISE}(?![了过])[^。！？\\n]{0,30}?${CN_OBJECT}(?!后)`,
+)
+const PROMISES_CN_BA = new RegExp(
+  `(?:^|[。！？!?；;.\\n,，])\\s*(?:那|那么|现在)?\\s*(?:我们|我)(?:${CN_PREFIX}){1,2}把[^。！？\\n,，]{0,20}?${CN_ACTION}(?:${CN_SOFT})?`,
 )
 const PROMISES_CN_BARE = new RegExp(
   `^(?:好的?|嗯|OK|Okay|当然|没问题)[，,。.!！\\s]*?(?:(?:让?我|我们?)(?:${CN_PREFIX}){0,2})?${CN_ACTION}${CN_SOFT}(?!了)`,
   "i",
 )
-const PROMISES_EN = /(?:^|[。！？!?；;.\n,，])\s*\b(?:I(?:'ll| will| am going to|'m going to| need to| should| must)|Let me|I'd better)\s+(?:first\s+|quickly\s+|just\s+|now\s+|go ahead and\s+)?(?:read|re-?read|check|re-?check|look at|look into|inspect|re-?inspect|open|reopen|examine|review|search|grep|scan|explore|list|run|execute|test|reload)\b[^.\n]{0,60}\b(?:files?|code(?:base)?|project|repo(?:sitory)?|director(?:y|ies)|folders?|logs?|docs?|documents?|commands?|scripts?|config(?:uration)?|workspace)\b/i
+const PROMISES_EN = /(?:^|[。！？!?；;.\n,，])\s*\b(?:I(?:'ll| will| am going to|'m going to| need to| should| must)|Let me|I'd better)\s+(?:first\s+|quickly\s+|just\s+|now\s+|go ahead and\s+)?(?:read|re-?read|check|re-?check|look at|look into|inspect|re-?inspect|open|reopen|examine|review|search|grep|scan|explore|list|run|execute|test|reload|(?:take|have)\s+a\s+look\s+at)\b[^.\n]{0,60}\b(?:files?|code(?:base)?|project|repo(?:sitory)?|director(?:y|ies)|folders?|logs?|docs?|documents?|commands?|scripts?|config(?:uration)?|workspace)\b/i
 const PROMISES_EN_BARE = /^(?:okay|ok|sure|alright)[,.\s-]*\b(?:I(?:'ll| will| am going to|'m going to)|Let me)\s+(?:first\s+|quickly\s+|just\s+)?(?:read|check|look|inspect|open|search|grep|scan|explore|run|execute|test)\b/i
 const PROMISE_LENGTH = 500
 const PROMISE_BLOCK = /(?:^|\n)\s*(?:[-*•]|\d+[.)、]|#{1,6}\s)/
-const PROMISE_DONE = /(?:已经|已)(?:确认|完成|检查|查看|读取|修复|解决|发现|验证|核对|处理|通过|写入|修改)|(?:检查|查看|读取|修复|修改|确认|处理|执行|运行)了|已完成|(?:确认|检查)(?:过)?(?:了)?(?:没有问题|一切正常)(?![后然])|(?:没有问题|一切正常)(?=$)|可以结束了?|到此结束了?|\b(?:have|has|had|already|'ve)\s+(?:checked|read|reviewed|inspected|looked|examined|opened|ran|tested|searched|found|confirmed|verified|completed|finished)\b|\b(?:found|checked|verified|confirmed|completed|finished)\b[^.\n]*\b(?:no issues?|works?|done)\b/i
-const PROMISE_EXAMPLE = /^(?:(?:下面|以下)(?:是|为)?\s*)?(?:示例|例子|例如|引用|example|sample|quote|for example|e\.g\.|following)\s*(?:回复|回答|内容|输出|reply|response|answer)?(?:如下)?\s*[:：]?$/i
-const PROMISE_RES = [PROMISES_CN, PROMISES_CN_BARE, PROMISES_EN, PROMISES_EN_BARE].map((re) => new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g"))
+const PROMISE_DONE = /(?:已经|已)(?:确认|完成|检查|查看|读取|修复|解决|发现|验证|核对|处理|通过|写入|修改)|(?:检查|查看|读取|修复|修改|确认|处理|执行|运行)了|已完成|(?:确认|检查)(?:过)?(?:了)?(?:没有问题|一切正常|没问题)(?![后然])|(?:没有问题|一切正常|没问题|没有发现问题|没发现问题)(?=$)|可以结束了?|到此结束了?|\b(?:have|has|had|already|'ve)\s+(?:checked|read|reviewed|inspected|looked|examined|opened|ran|tested|searched|found|confirmed|verified|completed|finished)\b|\b(?:found|checked|verified|confirmed|completed|finished)\b[^.\n]*\b(?:no issues?|works?|done)\b/i
+const PROMISE_EXAMPLE = /^(?:(?:(?:下面|以下|这)?(?:是|为)?\s*(?:一个)?\s*(?:示例|例子)(?:回复|回答|内容|输出|如下)?|(?:如下|输出)|(?:the\s+following|following)\s+is\s+(?:an?\s+)?(?:example|sample|quote)(?:\s+(?:reply|response|output))?|here(?:'s|’s|\s+is)\s+(?:an?\s+)?(?:example|sample|quote)(?:\s+(?:reply|response|output))?|(?:example|sample|quote)(?:\s*(?:回复|回答|内容|输出|reply|response|answer|output|\d+))*(?:如下)?|(?:示例|例子|例如|引用)(?:\s*(?:回复|回答|内容|输出|如下|\d+))?|for\s+example|e\.g\.)\s*[:：]?)$/i
+const PROMISE_RES = [PROMISES_CN, PROMISES_CN_BARE, PROMISES_CN_BA, PROMISES_EN, PROMISES_EN_BARE].map((re) => new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g"))
 
 function finalSentence(text) {
   const clean = text.trim().replace(/[。！？.!?\s]+$/u, "")
@@ -258,7 +261,7 @@ function exampleIntro(before) {
 }
 
 export function promisesToolUse(text) {
-  const t = String(text ?? "").trim()
+  const t = String(text ?? "").trim().replace(/’/g, "'")
   if (!t || t.length > PROMISE_LENGTH || refusesTools(t)) return false
   if (/[?？]\s*$/.test(t) || PROMISE_BLOCK.test(t) || t.includes("```")) return false
   const { before, sentence } = finalSentence(t)
@@ -494,8 +497,11 @@ function openJsonDraftPrefix(text) {
     // recovered from double-escaped quotes needs a longer degenerate run
     // ending in a bare closing tag, so ordinary short filler stays rejected.
     if (ch === "<") {
-      return (overEscaped ? DRAFT_FILLER_OVERESCAPED : DRAFT_FILLER).test(text.slice(i)) &&
-        saw && stack.length > 0 && (expect === "key" || expect === "value" || expect === "commaOrEnd")
+      const filler = text.slice(i)
+      const validFiller = (overEscaped ? DRAFT_FILLER_OVERESCAPED : DRAFT_FILLER).test(filler)
+      if (!validFiller || !saw || stack.length === 0 || !(expect === "key" || expect === "value" || expect === "commaOrEnd")) return false
+      overEscaped = false
+      return true
     }
     // Over-escaped structural quotes may leave a stray backslash before the
     // opening quote of a key or value.
@@ -572,7 +578,7 @@ function openJsonDraftPrefix(text) {
     }
     return false
   }
-  return saw && stack.length > 0 && (expect === "key" || expect === "value")
+  return !overEscaped && saw && stack.length > 0 && (expect === "key" || expect === "value")
 }
 
 function nestedMarker(body, open) {
