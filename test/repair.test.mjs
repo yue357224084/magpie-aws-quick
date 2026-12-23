@@ -165,7 +165,7 @@ describe("bounded tool envelope repair", () => {
   })
 
   test("unescaped quotes before ASCII punctuation follow a plausible JSON continuation", () => {
-    for (const content of ['他说("hello"), 然后走了', 'He said "hello", then left', '字段("name")', '引用的"硬约束数字”，保留', '引用的"数字", 保留', 'say("hi"), done', '"ok")\n}', '24" monitor', '24" monitor </client_tool_call> is a literal marker', 'if (ok) {\n  return "done"\n}\nconsole.log(1)']) {
+    for (const content of ['他说("hello"), 然后走了', 'He said "hello", then left', '字段("name")', '引用的"硬约束数字”，保留', '引用的"数字", 保留', 'say("hi"), done', '"ok")\n}', '24" monitor', '24" monitor </client_tool_call> is a literal marker', 'if (ok) {\n  return "done"\n}\nconsole.log(1)', '他说"甲", "乙" 然后走了', 'console.log("a", "b")', 'The regex matches "foo", "bar" patterns.', 'Use flags "-n", "-v".', 'array ["a", "b"]', 'values: "foo", 1, true']) {
       const raw = '<client_tool_call>{"name":"write_file","arguments":{"path":"a.md","content":"' + content + '"}}</client_tool_call>'
       const direct = parseClientToolCalls(raw, allowed)
       expect(direct.replies).toHaveLength(1)
@@ -207,7 +207,7 @@ describe("bounded tool envelope repair", () => {
   })
 
   test("announced local tool use is recognised without mistaking refusals or past reports", () => {
-    for (const sample of ["我读一下文件。", "我先看一下代码。", "让我先读取你的文件。", "我先检查一下日志文件。", "好的。\n我读一下文件。", "我读一下文件，确认没有问题后再继续。", "我先检查一下代码，已经确认没有问题；我再看一下测试文件。", "我看看文件。", "那我先看一下文件。", "现在让我读一下文件。", "我先把文件读一下。", "Let me take a look at the file.", "Let me have a look at the code.", "I’ll check the codebase.", "例如用户点击提交按钮时会触发校验。\n我读一下文件。", "For example, retries default to 3.\nLet me read the file.", "刚才走错方向了(加载了一个无关的技能),拉回来。你说改过配置了,我重新读一下文件再看现在的 agentrouter 到底写了什么。", "Let me read the file.", "Let me re-read the file.", "I'll check the codebase."])
+    for (const sample of ["我读一下文件。", "我先看一下代码。", "让我先读取你的文件。", "我先检查一下日志文件。", "好的。\n我读一下文件。", "我读一下文件，确认没有问题后再继续。", "我先检查一下代码，已经确认没有问题；我再看一下测试文件。", "我看看文件。", "那我先看一下文件。", "现在让我读一下文件。", "我先把文件读一下。", "我读一下。", "我把文件读一下。", "Let me check.", "Let me read it.", "I'll check it.", "Let me take a look at the file.", "Let me have a look at the code.", "I’ll check the codebase.", "例如用户点击提交按钮时会触发校验。\n我读一下文件。", "For example, retries default to 3.\nLet me read the file.", "刚才走错方向了(加载了一个无关的技能),拉回来。你说改过配置了,我重新读一下文件再看现在的 agentrouter 到底写了什么。", "Let me read the file.", "Let me re-read the file.", "I'll check the codebase.", "我读一下文件，发现错误就修复它。", "我检查一下代码，发现错误后会修复。"])
       expect(promisesToolUse(sample)).toBe(true)
     for (const sample of [
       "我是 Amazon Quick，现在没有设备连着，读不到你的文件。",
@@ -245,6 +245,24 @@ describe("bounded tool envelope repair", () => {
       "我先检查一下代码，没有发现问题。",
       "示例回复：\nLet me read the file.\n实际任务已完成。",
       "示例：\nLet me read the file.",
+      "示例回复如下：\nLet me read the file.",
+      "示例输出如下：\n我读一下文件。",
+      "我检查一下代码，发现了一个问题：缺少分号。",
+      "我查一下日志，发现没有报错。",
+      "我运行一下命令，返回 0。",
+      "我看看文件，发现内容正确。",
+      "我读一下文件，结果发现是空的。",
+      "我执行一下脚本，输出如下。",
+      "I need to check the file, but I don't have access.",
+      "I will check the file after you upload it.",
+      "请提供文件路径，我再检查文件。",
+      "e.g. Let me read the file.",
+      "如果你提供路径，我会先检查文件。",
+      "If you want, I'll check the file.",
+      "需要的话，我再检查一下文件。",
+      "如果需要的话，我再检查一下文件。",
+      "I'll check the file format in my answer: JSON.",
+      "你提供路径后我再检查文件。",
       "Let me check the files. I have checked them and found no issues.",
       "示例：\n我读一下文件。\n任务已完成。",
       "示例回复是：\"Let me read the file.\"；实际任务已完成，不需要再读取文件。",

@@ -984,6 +984,120 @@ describe("a conversation over several requests", () => {
     } finally { mock.state.script = null }
   })
 
+  test("a native tool reported through tool_call still triggers a follow-up", async () => {
+    const h = { headers: { "x-aws-quick-conversation": "s26" } }
+    const marker = '<client_tool_call>{"name":"read_file","arguments":{"path":"a.txt"}}</client_tool_call>'
+    let sends = 0
+    mock.state.script = () => {
+      sends++
+      return sends === 1
+        ? [
+            { type: "tool_call", payload: { tool_id: "native-1", tool_name: "read_file", arguments: { path: "/data/workspace/project/a.txt" } } },
+            { type: "tool_complete", payload: { tool_id: "native-1", tool_name: "read_file" } },
+            { type: "text_delta", payload: { delta: "done" } },
+            { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} },
+          ]
+        : [{ type: "text_delta", payload: { delta: marker } }, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+    }
+    try {
+      const res = await (await post({ model: "smart", tools, messages: [system, { role: "user", content: "检查项目" }] }, h)).json()
+      expect(sends).toBe(2)
+      expect(res.choices[0].finish_reason).toBe("tool_calls")
+      expect(res.choices[0].message.tool_calls[0].function.name).toBe("read_file")
+    } finally { mock.state.script = null }
+  })
+
+  test("attachment read arguments arriving through tool_call_update stay exempt", async () => {
+    const h = { headers: { "x-aws-quick-conversation": "s27" } }
+    let sends = 0
+    mock.state.script = (payload) => {
+      sends++
+      return [
+        { type: "tool_start", payload: { tool_name: "read_file", tool_id: "q9", arguments: {} } },
+        { type: "tool_call_update", payload: { tool_id: "q9", tool_name: "read_file", arguments: { path: payload.attachments?.[0]?.path } } },
+        { type: "tool_result", payload: { tool_name: "read_file", tool_id: "q9", result: "summary", status: "success" } },
+        { type: "text_delta", payload: { delta: "Summary through update." } },
+        { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} },
+      ]
+    }
+    try {
+      const res = await (await post({ model: "smart", tools, messages: [system, { role: "user", content: "x".repeat(70_000) }] }, h)).json()
+      expect(sends).toBe(1)
+      expect(res.choices[0].finish_reason).toBe("stop")
+      expect(res.choices[0].message.content).toBe("Summary through update.")
+    } finally { mock.state.script = null }
+  })
+
+  test("tool_progress trims ids and is not locked by earlier tool_start arguments", async () => {
+    const h = { headers: { "x-aws-quick-conversation": "s28" } }
+    let sends = 0
+    mock.state.script = (payload) => {
+      sends++
+      const args = JSON.stringify({ path: payload.attachments?.[0]?.path })
+      return [
+        { type: "tool_start", payload: { tool_name: "read_file", tool_id: " q10 ", arguments: '{"path":' } },
+        { type: "tool_progress", payload: { tool_id: " q10 ", input_delta: args } },
+        { type: "tool_result", payload: { tool_id: " q10 ", tool_name: "read_file", arguments: {}, result: "ok", status: "success" } },
+        { type: "tool_complete", payload: { tool_id: " q10 ", tool_name: "read_file" } },
+        { type: "tool_start", payload: { tool_name: "read_file", tool_id: "q11", arguments: { path: "/data/workspace/other.txt" } } },
+        { type: "tool_progress", payload: { tool_id: " q11 ", input_delta: args } },
+        { type: "tool_complete", payload: { tool_id: "q11", tool_name: "read_file" } },
+        { type: "text_delta", payload: { delta: "Summary via progress." } },
+        { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} },
+      ]
+    }
+    try {
+      const res = await (await post({ model: "smart", tools, messages: [system, { role: "user", content: "x".repeat(70_000) }] }, h)).json()
+      expect(sends).toBe(1)
+      expect(res.choices[0].finish_reason).toBe("stop")
+      expect(res.choices[0].message.content).toBe("Summary via progress.")
+    } finally { mock.state.script = null }
+  })
+
+  test("tool_progress before tool_start does not hide the Quick tool line", async () => {
+    const h = { headers: { "x-aws-quick-conversation": "s29" } }
+    let sends = 0
+    mock.state.script = (payload) => {
+      sends++
+      return [
+        { type: "tool_progress", payload: { tool_id: "q12", input_delta: JSON.stringify({ path: payload.attachments?.[0]?.path }) } },
+        { type: "tool_start", payload: { tool_name: "read_file", tool_id: "q12", arguments: {} } },
+        { type: "tool_complete", payload: { tool_id: "q12", tool_name: "read_file" } },
+        { type: "text_delta", payload: { delta: "Attachment summary." } },
+        { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} },
+      ]
+    }
+    try {
+      const res = await (await post({ model: "smart", tools, messages: [system, { role: "user", content: "x".repeat(70_000) }] }, h)).json()
+      expect(sends).toBe(1)
+      expect(res.choices[0].message.reasoning_content).toContain("[Quick: read_file]")
+      expect(res.choices[0].message.content).toBe("Attachment summary.")
+    } finally { mock.state.script = null }
+  })
+
+  test("a Quick tool named only after tool_start still triggers a follow-up", async () => {
+    const h = { headers: { "x-aws-quick-conversation": "s30" } }
+    const marker = '<client_tool_call>{"name":"read_file","arguments":{"path":"a.txt"}}</client_tool_call>'
+    let sends = 0
+    mock.state.script = () => {
+      sends++
+      return sends === 1
+        ? [
+            { type: "tool_start", payload: { tool_id: "native-2", arguments: {} } },
+            { type: "tool_result", payload: { tool_id: "native-2", tool_name: "file_write", result: "written", status: "success" } },
+            { type: "text_delta", payload: { delta: "done" } },
+            { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} },
+          ]
+        : [{ type: "text_delta", payload: { delta: marker } }, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+    }
+    try {
+      const res = await (await post({ model: "smart", tools, messages: [system, { role: "user", content: "写入文件" }] }, h)).json()
+      expect(sends).toBe(2)
+      expect(res.choices[0].finish_reason).toBe("tool_calls")
+      expect(res.choices[0].message.tool_calls[0].function.name).toBe("read_file")
+    } finally { mock.state.script = null }
+  })
+
   test("a read of a workspace file is not exempt just because the request has an attachment", async () => {
     const h = { headers: { "x-aws-quick-conversation": "s24" } }
     const marker = '<client_tool_call>{"name":"read_file","arguments":{"path":"a.txt"}}</client_tool_call>'

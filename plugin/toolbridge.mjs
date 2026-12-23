@@ -234,7 +234,11 @@ const PROMISES_CN = new RegExp(
   `(?:^|[。！？!?；;.\\n,，])\\s*(?:那|那么|现在)?\\s*${CN_PROMISE}(?![了过])[^。！？\\n]{0,30}?${CN_OBJECT}(?!后)`,
 )
 const PROMISES_CN_BA = new RegExp(
-  `(?:^|[。！？!?；;.\\n,，])\\s*(?:那|那么|现在)?\\s*(?:我们|我)(?:${CN_PREFIX}){1,2}把(?:这(?:个|些|份|段)?)?${CN_OBJECT}${CN_ACTION}(?:${CN_SOFT})?`,
+  `(?:^|[。！？!?；;.\\n,，])\\s*(?:那|那么|现在)?\\s*(?:我们|我)(?:${CN_PREFIX}){0,2}把(?:这(?:个|些|份|段)?)?${CN_OBJECT}${CN_ACTION}(?:${CN_SOFT})?`,
+)
+const PROMISES_CN_SHORT = new RegExp(
+  `^(?:(?:好的?|嗯|OK|Okay|当然|没问题)[，,。.!！\\s]*?)?(?:让?我|我们?)(?:${CN_PREFIX}){0,2}${CN_ACTION}(?:${CN_SOFT})(?![了过])(?!${CN_OBJECT})`,
+  "i",
 )
 const PROMISES_CN_BARE = new RegExp(
   `^(?:好的?|嗯|OK|Okay|当然|没问题)[，,。.!！\\s]*?(?:(?:让?我|我们?)(?:${CN_PREFIX}){0,2})?${CN_ACTION}${CN_SOFT}(?!了)`,
@@ -242,11 +246,18 @@ const PROMISES_CN_BARE = new RegExp(
 )
 const PROMISES_EN = /(?:^|[。！？!?；;.\n,，])\s*\b(?:I(?:'ll| will| am going to|'m going to| need to| should| must)|Let me|I'd better)\s+(?:first\s+|quickly\s+|just\s+|now\s+|go ahead and\s+)?(?:read|re-?read|check|re-?check|look at|look into|inspect|re-?inspect|open|reopen|examine|review|search|grep|scan|explore|list|run|execute|test|reload|(?:take|have)\s+a\s+look\s+at)\b[^.\n]{0,60}\b(?:files?|code(?:base)?|project|repo(?:sitory)?|director(?:y|ies)|folders?|logs?|docs?|documents?|commands?|scripts?|config(?:uration)?|workspace)\b/i
 const PROMISES_EN_BARE = /^(?:okay|ok|sure|alright)[,.\s-]*\b(?:I(?:'ll| will| am going to|'m going to)|Let me)\s+(?:first\s+|quickly\s+|just\s+)?(?:read|check|look|inspect|open|search|grep|scan|explore|run|execute|test)\b/i
+const PROMISES_EN_SHORT = /^(?:(?:okay|ok|sure|alright)[,.\s-]*)?(?:Let me|I(?:'ll| will| am going to|'m going to)|I need to)\s+(?:first\s+|quickly\s+|just\s+|now\s+|go ahead and\s+)?(?:read|re-?read|check|re-?check|look|inspect|re-?inspect|open|reopen|examine|review|search|grep|scan|explore|list|run|execute|test|reload|(?:take|have)\s+a\s+look)\b/i
 const PROMISE_LENGTH = 500
 const PROMISE_BLOCK = /(?:^|\n)\s*(?:[-*•]|\d+[.)、]|#{1,6}\s)/
 const PROMISE_DONE = /(?:已经|已)(?:确认|完成|检查|查看|读取|修复|解决|发现|验证|核对|处理|通过|写入|修改)|(?:检查|查看|读取|修复|修改|确认|处理|执行|运行)了|已完成|(?:确认|检查)(?:过)?(?:了)?(?:没有问题|一切正常|没问题)(?![后然])|(?:没有问题|一切正常|没问题|没有发现问题|没发现问题)(?=$)|可以结束了?|到此结束了?|\b(?:have|has|had|already|'ve)\s+(?:checked|read|reviewed|inspected|looked|examined|opened|ran|tested|searched|found|confirmed|verified|completed|finished)\b|\b(?:found|checked|verified|confirmed|completed|finished)\b[^.\n]*\b(?:no issues?|works?|done)\b/i
-const PROMISE_EXAMPLE = /^(?:(?:(?:下面|以下|这)?(?:是|为)?\s*(?:一个)?\s*(?:示例|例子)(?:回复|回答|内容|输出|如下)?|(?:如下|输出)|(?:the\s+following|following)\s+is\s+(?:an?\s+)?(?:example|sample|quote)(?:\s+(?:reply|response|output))?|here(?:'s|’s|\s+is)\s+(?:an?\s+)?(?:example|sample|quote)(?:\s+(?:reply|response|output))?|(?:example|sample|quote)(?:\s*(?:回复|回答|内容|输出|reply|response|answer|output|\d+))*(?:如下)?|(?:示例|例子|例如|引用)(?:\s*(?:回复|回答|内容|输出|如下|\d+))?|for\s+example|e\.g\.)\s*[:：]?)$/i
-const PROMISE_RES = [PROMISES_CN, PROMISES_CN_BARE, PROMISES_CN_BA, PROMISES_EN, PROMISES_EN_BARE].map((re) => new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g"))
+const PROMISE_REPORTED_CN = /^[，,；;：:\s]*(?:结果|随后|之后|然后)?并?(?:发现|看到|返回|输出|显示|得到|报错|提示|查出|测出)(?![^。！？\n]{0,12}(?:就|再|便|的话|后))/
+const PROMISE_UNABLE = /\b(?:but|however)\b[^.\n]*\b(?:can(?:not|'t)|don't|do not|am unable|unable|no access|not have|have no)\b|\bafter\s+you\b[^.\n]{0,24}\b(?:upload|provide|send|confirm|tell|reply|respond|approve|share)\b/i
+const PROMISE_ASK_CN = /(?:请|麻烦|需要你|等你)[^。！？\n]*(?:提供|上传|发送?|告诉|给出|贴上|发来|发一下)[^。！？\n]*$/
+const PROMISE_CONDITION_CN = /(?:(?:如果|要是|假如|倘若|假设|若)[^。！？\n]*[你您]|的话)[^。！？\n]*$/
+const PROMISE_CONDITION_EN = /\b(?:if|unless|when|whenever|whether)\b[^.\n]*$/i
+const PROMISE_IN_ANSWER = /\b(?:in|within)\s+(?:my|this|the)\s+(?:answer|reply|response|explanation|message)\b/i
+const PROMISE_EXAMPLE = /^(?:(?:(?:下面|以下|这)?(?:是|为)?\s*(?:一个)?\s*(?:示例|例子)(?:(?:回复|回答|内容|输出)(?:如下)?|如下)?|(?:如下|输出)|(?:the\s+following|following)\s+is\s+(?:an?\s+)?(?:example|sample|quote)(?:\s+(?:reply|response|output))?|here(?:'s|’s|\s+is)\s+(?:an?\s+)?(?:example|sample|quote)(?:\s+(?:reply|response|output))?|(?:example|sample|quote)(?:\s*(?:回复|回答|内容|输出|reply|response|answer|output|\d+))*(?:如下)?|(?:示例|例子|例如|引用)(?:\s*(?:回复|回答|内容|输出|如下|\d+))?|for\s+example|e\.g\.?)\s*[:：]?)$/i
+const PROMISE_RES = [PROMISES_CN, PROMISES_CN_SHORT, PROMISES_CN_BARE, PROMISES_CN_BA, PROMISES_EN, PROMISES_EN_SHORT, PROMISES_EN_BARE].map((re) => new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g"))
 
 function finalSentence(text) {
   const clean = text.trim().replace(/[。！？.!?\s]+$/u, "")
@@ -268,7 +279,10 @@ export function promisesToolUse(text) {
   if (!sentence || exampleIntro(before)) return false
   for (const re of PROMISE_RES) {
     for (const match of sentence.matchAll(re)) {
-      if (PROMISE_DONE.test(sentence.slice(match.index + match[0].length))) continue
+      const rest = sentence.slice(match.index + match[0].length)
+      if (PROMISE_DONE.test(rest) || PROMISE_REPORTED_CN.test(rest) || PROMISE_UNABLE.test(rest) || PROMISE_IN_ANSWER.test(rest)) continue
+      const before = sentence.slice(0, match.index)
+      if (match.index > 0 && (PROMISE_ASK_CN.test(before) || PROMISE_CONDITION_CN.test(before) || PROMISE_CONDITION_EN.test(before))) continue
       return true
     }
   }
@@ -349,7 +363,8 @@ const TRAILING_TAGS = /^(?:\s*<\/(?:parameter|invoke)>?)*\s*$/
 
 // A quote inside a JSON string is its closer only when a JSON delimiter (with
 // a plausible JSON continuation after it) or the end of the payload follows.
-function quoteClosesJson(text, i) {
+// Inside an object, a comma continuation must introduce a quoted key and colon.
+function quoteClosesJson(text, i, top) {
   let j = i + 1
   while (j < text.length && (/\s/.test(text[j]) || ")）\\".includes(text[j]))) j++
   if (j >= text.length) return true
@@ -358,6 +373,24 @@ function quoteClosesJson(text, i) {
   let k = j + 1
   while (k < text.length && (/\s/.test(text[k]) || ")）\\".includes(text[k]))) k++
   if (text[j] === "}" || text[j] === "]") return k >= text.length || ",}]<".includes(text[k])
+  if (text[j] === "," && top === "}") {
+    if (k >= text.length || text[k] === "}" || text[k] === "<") return true
+    if (text[k] !== '"') return false
+    let m = k + 1
+    while (m < text.length) {
+      if (text[m] === "\\") {
+        m += 2
+        continue
+      }
+      if (text[m] === '"') break
+      if (text[m] === "\n" || text[m] === "\r") return false
+      m++
+    }
+    if (text[m] !== '"') return false
+    m++
+    while (m < text.length && (/\s/.test(text[m]) || ")）\\".includes(text[m]))) m++
+    return text[m] === ":"
+  }
   if (k >= text.length || text[k] === "<") return true
   return /^(?:["{\[\]}]|-?\d|true\b|false\b|null\b)/.test(text.slice(k))
 }
@@ -381,7 +414,7 @@ function repairJson(text, complete = false) {
       } else if (ch === '"') {
         // A quote the model did not escape inside prose (`引用的"硬约束数字"，`)
         // is content unless a JSON delimiter or the end follows it.
-        if (quoteClosesJson(text, i)) inString = false
+        if (quoteClosesJson(text, i, stack.at(-1))) inString = false
         else {
           out += '\\"'
           continue
@@ -556,7 +589,7 @@ function openJsonDraftPrefix(text) {
 
 function nestedMarker(body, open) {
   let at = body.indexOf(open)
-  while (at >= 0) {
+  for (let tries = 0; at >= 0 && tries < 64; tries++) {
     if (openJsonDraftPrefix(body.slice(0, at))) return at
     at = body.indexOf(open, at + open.length)
   }

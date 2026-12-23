@@ -292,18 +292,39 @@ export function chat({ session, cfg, input, signal, onEvent }) {
       if (!stop()) close()
     }
 
+    const parsedJson = (text) => {
+      try {
+        const value = JSON.parse(text)
+        return value === undefined ? null : { value }
+      } catch {
+        return null
+      }
+    }
+    const objectArgs = (text) => {
+      const t = String(text ?? "").trim()
+      if (!t.startsWith("{") || !t.endsWith("}")) return ""
+      const parsed = parsedJson(t)
+      return parsed && parsed.value && typeof parsed.value === "object" && !Array.isArray(parsed.value) ? t : ""
+    }
+    const effectiveArgs = (tc) => {
+      const progress = objectArgs(partialArgs.get(tc.id))
+      if (progress) return progress
+      const explicit = tc.arguments.trim()
+      if (explicit && parsedJson(explicit)) return explicit
+      const partial = (partialArgs.get(tc.id) ?? "").trim()
+      if (partial && parsedJson(partial)) return partial
+      return explicit || "{}"
+    }
+    const setArgs = (tc, args) => {
+      if (args === "{}" && objectArgs(partialArgs.get(tc.id))) return
+      tc.arguments = args
+      partialArgs.delete(tc.id)
+    }
     const result = () => {
       const toolCalls = []
       for (const tc of tools.values()) {
         if (!tc.name.trim()) tc.name = "unknown"
-        if (!tc.arguments.trim()) {
-          const partial = (partialArgs.get(tc.id) ?? "").trim()
-          let valid = false
-          try {
-            valid = partial !== "" && JSON.parse(partial) !== undefined
-          } catch {}
-          tc.arguments = valid ? partial : "{}"
-        }
+        tc.arguments = effectiveArgs(tc)
         toolCalls.push({ ...tc })
       }
       return { text, toolCalls, usage }
@@ -356,14 +377,10 @@ export function chat({ session, cfg, input, signal, onEvent }) {
       sent.add(tc.id)
       emit({ type: "tool_call", toolCall: { ...tc } })
     }
-    const effectiveArgs = (tc) => {
-      if (tc.arguments.trim()) return tc.arguments
-      const partial = (partialArgs.get(tc.id) ?? "").trim()
-      if (!partial) return "{}"
-      try { return JSON.parse(partial) !== undefined ? partial : "{}" } catch { return "{}" }
-    }
     const emitQuickTool = (tc) => {
-      if (quickTools.has(tc.id)) emit({ type: "quick_tool", id: tc.id, name: tc.name, arguments: effectiveArgs(tc) })
+      if (!tc.name) return
+      quickTools.add(tc.id)
+      emit({ type: "quick_tool", id: tc.id, name: tc.name, arguments: effectiveArgs(tc) })
     }
     const emitOrUpdate = (tc) => (sent.has(tc.id) ? emit({ type: "tool_call_update", toolCall: { ...tc } }) : emitTool(tc))
 
@@ -443,15 +460,14 @@ export function chat({ session, cfg, input, signal, onEvent }) {
           const known = id && tools.has(String(id).trim())
           const tc = getTool(id, p.tool_name)
           const args = argumentString(p.arguments)
-          if (args !== "{}") tc.arguments = args
+          if (args !== "{}") setArgs(tc, args)
           // Amazon Quick's own tool (a web search, a file it reads) runs on
           // its side and may take minutes with nothing written: its name is
           // shown with the thinking, so the turn is seen to move
-          if (!known && tc.name) {
-            if (cfg.showQuickTools) think(`${thought && !thought.endsWith("\n") ? "\n" : ""}[Quick: ${tc.name}]\n`)
+          if (tc.name) {
+            if (!known && cfg.showQuickTools) think(`${thought && !thought.endsWith("\n") ? "\n" : ""}[Quick: ${tc.name}]\n`)
             // The bridge watches these: a bridged turn that only used Quick's
             // own tools and made no client call gets one follow-up.
-            quickTools.add(tc.id)
             emitQuickTool(tc)
           }
           return
@@ -459,32 +475,28 @@ export function chat({ session, cfg, input, signal, onEvent }) {
         case "tool_arguments":
         case "tool_arguments_edited": {
           const tc = getTool(toolId(p), p.tool_name)
-          if (present(p.arguments)) tc.arguments = argumentString(p.arguments)
+          if (present(p.arguments)) setArgs(tc, argumentString(p.arguments))
           emitQuickTool(tc)
           emitOrUpdate(tc)
           return
         }
         case "tool_progress": {
-          const id = toolId(p)
+          const id = String(toolId(p) ?? "").trim()
           const delta = p.input_delta || p.progress?.input_delta
           if (id && typeof delta === "string" && delta) {
             const partial = (partialArgs.get(id) ?? "") + delta
             partialArgs.set(id, partial)
-            const tc = getTool(id, p.tool_name)
-            if (quickTools.has(tc.id) && !tc.arguments.trim()) {
-              try {
-                if (JSON.parse(partial.trim()) !== undefined) {
-                  tc.arguments = partial.trim()
-                  emitQuickTool(tc)
-                }
-              } catch {}
+            const tc = tools.get(id)
+            if (tc && quickTools.has(tc.id)) {
+              const candidate = partial.trim()
+              if (candidate !== "{}" && objectArgs(candidate)) emitQuickTool(tc)
             }
           }
           return
         }
         case "tool_result": {
           const tc = getTool(toolId(p), p.tool_name)
-          if (present(p.arguments)) tc.arguments = argumentString(p.arguments)
+          if (present(p.arguments)) setArgs(tc, argumentString(p.arguments))
           tc.result = p.error ? String(p.error) : rawText(p.result)
           tc.status = p.error ? "error" : String(p.status ?? "")
           emitQuickTool(tc)
@@ -510,7 +522,8 @@ export function chat({ session, cfg, input, signal, onEvent }) {
         case "tool_call_update": {
           const tc = getTool(toolId(p), p.tool_name || p.title)
           const args = [p.rawInput, p.raw_input, p.arguments].find(present)
-          if (present(args)) tc.arguments = argumentString(args)
+          if (present(args)) setArgs(tc, argumentString(args))
+          emitQuickTool(tc)
           emitOrUpdate(tc)
           return
         }
@@ -518,7 +531,8 @@ export function chat({ session, cfg, input, signal, onEvent }) {
           for (const item of Array.isArray(p.tool_calls) ? p.tool_calls : []) {
             const tc = getTool(item?.id || item?.tool_call_id, item?.name || item?.tool_name || item?.function?.name)
             const args = [item?.arguments, item?.function?.arguments].find(present)
-            if (present(args)) tc.arguments = argumentString(args)
+            if (present(args)) setArgs(tc, argumentString(args))
+            emitQuickTool(tc)
             emitTool(tc)
           }
           clearTimeout(completeTimer)

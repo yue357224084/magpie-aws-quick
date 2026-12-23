@@ -500,8 +500,8 @@ function stream(turn, run, abort, headerWaitMs = 0) {
       let calls
       if (res.followup && followStage) {
         const followCalls = followStage.bridge ? followStage.bridge.finish() : []
-        if (followStage.reasoning) chunk({ reasoning_content: followStage.reasoning })
         release()
+        if (followStage.reasoning) chunk({ reasoning_content: followStage.reasoning })
         if (followStage.text) {
           const sep = sawText && lastChar && !/\s/.test(lastChar) && !/^\s/.test(followStage.text) ? "\n" : ""
           write(sep + followStage.text)
