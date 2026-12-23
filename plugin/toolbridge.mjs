@@ -241,11 +241,13 @@ const PROMISES_EN = /(?:^|[。！？!?；;.\n,，])\s*\b(?:I(?:'ll| will| am goi
 const PROMISES_EN_BARE = /^(?:okay|ok|sure|alright)[,.\s-]*\b(?:I(?:'ll| will| am going to|'m going to)|Let me)\s+(?:first\s+|quickly\s+|just\s+)?(?:read|check|look|inspect|open|search|grep|scan|explore|run|execute|test)\b/i
 const PROMISE_LENGTH = 500
 const PROMISE_BLOCK = /(?:^|\n)\s*(?:[-*•]|\d+[.)、]|#{1,6}\s)/
+const PROMISE_DONE = /(?:已经|已)(?:确认|完成|检查|查看|读取|修复|解决|发现|验证|核对|处理|通过|写入|修改)|(?:检查|查看|读取|修复|修改|确认|处理|执行|运行)了|没有问题|一切正常/i
 
 export function promisesToolUse(text) {
   const t = String(text ?? "").trim()
   if (!t || t.length > PROMISE_LENGTH || refusesTools(t)) return false
-  if (/[?？]\s*$/.test(t) || PROMISE_BLOCK.test(t) || t.includes("```")) return false
+  if (/[?？]\s*$/.test(t) || /[\r\n]/.test(t) || PROMISE_BLOCK.test(t) || t.includes("```")) return false
+  if (PROMISE_DONE.test(t)) return false
   return PROMISES_CN.test(t) || PROMISES_CN_BARE.test(t) || PROMISES_EN.test(t) || PROMISES_EN_BARE.test(t)
 }
 
@@ -331,7 +333,7 @@ function quoteClosesJson(text, i) {
   if (!",}]:".includes(text[j])) return false
   let k = j + 1
   while (k < text.length && (/\s/.test(text[k]) || ")）\\".includes(text[k]))) k++
-  if (text[j] === "}" || text[j] === "]") return k >= text.length || text[k] !== '"'
+  if (text[j] === "}" || text[j] === "]") return k >= text.length || ",}]<".includes(text[k])
   if (k >= text.length || text[k] === "<") return true
   return /^(?:["{\[\]}]|-?\d|true\b|false\b|null\b)/.test(text.slice(k))
 }
@@ -407,7 +409,9 @@ function repairedLeading(body) {
 }
 
 // Only restart on a marker outside strings. A marker in file contents or an
-// unfinished argument string is data.
+// unfinished argument string is data. Keep strict JSON string tracking here:
+// treating an unescaped quote inside an open string as a closer would let an
+// embedded JSON snippet expose the rest of the argument as executable text.
 function lastOutsideMarker(body, open) {
   let quoted = false
   let escaped = false
@@ -416,10 +420,7 @@ function lastOutsideMarker(body, open) {
     if (!quoted && body.startsWith(open, i)) last = i
     if (escaped) escaped = false
     else if (quoted && body[i] === "\\") escaped = true
-    else if (body[i] === '"') {
-      if (!quoted) quoted = true
-      else if (quoteClosesJson(body, i)) quoted = false
-    }
+    else if (body[i] === '"') quoted = !quoted
   }
   return last
 }
@@ -431,10 +432,7 @@ function closingMarker(text, close, from) {
     if (!quoted && text.startsWith(close, i)) return i
     if (escaped) escaped = false
     else if (quoted && text[i] === "\\") escaped = true
-    else if (text[i] === '"') {
-      if (!quoted) quoted = true
-      else if (quoteClosesJson(text, i)) quoted = false
-    }
+    else if (text[i] === '"') quoted = !quoted
   }
   return -1
 }
@@ -602,10 +600,22 @@ function markerCalls(text, allowed, open, close, schemas, prefix = "") {
         const tail = body.slice(found.end)
         rest = tail.trim() && close.startsWith(tail.trim()) ? "" : tail
       } else {
-        // Preserve a bad marker with an explicit terminator and keep scanning;
-        // never execute a nested marker inside its unfinished string.
+        // A quote count that hid the close tag (odd unescaped prose quote) may
+        // still parse as one whole envelope. This bounded fallback never walks
+        // into the payload looking for nested markers; if it fails, the rest
+        // stays text so later markers inside an unfinished string can't run.
         const literalEnd = rest.indexOf(close, start + open.length)
-        if (literalEnd >= 0) {
+        const slice = literalEnd >= 0 ? rest.slice(start + open.length, literalEnd) : ""
+        const parsed = literalEnd >= 0 ? repliesFrom(parseEnvelopes(slice), allowed, schemas) : []
+        if (parsed.length) {
+          clean += rest.slice(0, start)
+          replies.push(...parsed)
+          rest = rest.slice(literalEnd + close.length)
+          continue
+        }
+        if (literalEnd >= 0 && !slice.includes(open)) {
+          // An explicitly ended malformed marker with no nested opener does
+          // not swallow an independent call after it.
           clean += rest.slice(0, literalEnd + close.length)
           rest = rest.slice(literalEnd + close.length)
           continue

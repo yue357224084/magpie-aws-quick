@@ -289,10 +289,12 @@ export async function compose(turn, { auth, cfg, session, thread, threadId, sign
 // What a continued thread is told on its next turn: how many turns ago it
 // was given its instructions, whether it answered tool results without a
 // call, and what was wrong with the arguments of the calls it made.
-function afterTurn(turn, thread, composed, text, quickTool = false) {
+function afterTurn(turn, thread, composed, texts, quickTool = false) {
   if (!turn.bridge) return {}
-  let calls = parseClientToolCalls(text, turn.bridgeAllowed, turn.schemas).replies
+  const parts = Array.isArray(texts) ? texts : [texts]
+  let calls = parts.flatMap((part) => parseClientToolCalls(part, turn.bridgeAllowed, turn.schemas).replies)
   if (!turn.parallel) calls = calls.slice(0, 1)
+  const text = parts.join("\n")
   const fresh = turn.convo.slice(thread ? thread.keys.length : 0)
   const found = calls.flatMap((c) => argumentProblems(c, turn.schemas.get(c.name)).map((p) => `${c.name}: ${p}`))
   return {
@@ -570,7 +572,7 @@ export async function chatCompletions({ body, auth, cfg, signal, conversation = 
       const expectedQuickTool = (name) => {
         const tool = String(name ?? "").trim()
         if (turn.input.webSearch && /^web[_-]?search$/i.test(tool)) return true
-        if (composed.input.attachments?.length && /(?:file|read|attach|document|pdf|image|sheet)/i.test(tool)) return true
+        if (composed.input.attachments?.length && /(?:file|attach|document|pdf|image|sheet|read|inspect|view|extract|open|load)/i.test(tool) && !/(?:write|save|edit|create|delete|remove|move|rename|upload|put|patch|replace|append|mkdir|shell|bash|run|exec|command)/i.test(tool)) return true
         return false
       }
       const listen = (event) => {
@@ -696,7 +698,8 @@ export async function chatCompletions({ body, auth, cfg, signal, conversation = 
             }
           }
         }
-        if (cfg.stateful) threads.commit({ id: threadId, account, session: conversation, lane, custom: composed.custom, ...afterTurn(turn, thread, composed, res.text, usedQuickTool) }, keys)
+        const parts = res.followup ? [res.followup.first, res.followup.text] : [res.text]
+        if (cfg.stateful) threads.commit({ id: threadId, account, session: conversation, lane, custom: composed.custom, ...afterTurn(turn, thread, composed, parts, usedQuickTool) }, keys)
         settle()
         return res
       } catch (e) {

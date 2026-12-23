@@ -840,6 +840,57 @@ describe("a conversation over several requests", () => {
     } finally { mock.state.script = null }
   })
 
+  test("a follow-up bare JSON call is checked by afterTurn for drift and argument problems", async () => {
+    const h = { headers: { "x-aws-quick-conversation": "s21" } }
+    const bare = '{"name":"read_file","arguments":{}}'
+    let sends = 0
+    mock.state.script = () => {
+      sends++
+      return sends === 1
+        ? [{ type: "text_delta", payload: { delta: "我读一下文件。" } }, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+        : [{ type: "text_delta", payload: { delta: bare } }, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+    }
+    const hello = [system, { role: "user", content: "读一下 a.txt" }]
+    try {
+      const res = await (await post({ model: "smart", tools, messages: hello }, h)).json()
+      expect(sends).toBe(2)
+      expect(res.choices[0].finish_reason).toBe("tool_calls")
+      const thread = mock.state.turns.at(-1).thread_id
+      const call = res.choices[0].message.tool_calls[0]
+      mock.state.script = null
+      await post({ model: "smart", tools, messages: [...hello, res.choices[0].message, { role: "tool", tool_call_id: call.id, content: "{}" }] }, h)
+      const next = mock.state.turns.at(-1)
+      expect(next.thread_id).toBe(thread)
+      expect(next.custom_prompt).toBeNull()
+      expect(next.text).toStartWith('[Note from my agent: in your last reply, read_file: the required argument "path" is missing.')
+    } finally { mock.state.script = null }
+  })
+
+  test("a remote file-writing Quick tool with an attachment still triggers a follow-up", async () => {
+    const h = { headers: { "x-aws-quick-conversation": "s22" } }
+    const marker = '<client_tool_call>{"name":"read_file","arguments":{"path":"a.txt"}}</client_tool_call>'
+    let sends = 0
+    mock.state.script = () => {
+      sends++
+      return sends === 1
+        ? [
+            { type: "tool_start", payload: { tool_name: "file_write", tool_id: "q6", arguments: {} } },
+            { type: "tool_result", payload: { tool_name: "file_write", tool_id: "q6", result: "written", status: "success" } },
+            { type: "text_delta", payload: { delta: "已写入云端文件。" } },
+            { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} },
+          ]
+        : [{ type: "text_delta", payload: { delta: marker } }, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+    }
+    try {
+      const res = await (await post({ model: "smart", tools, messages: [system, { role: "user", content: "x".repeat(70_000) }] }, h)).json()
+      expect(sends).toBe(2)
+      expect(mock.state.turns.at(-2).attachments).toHaveLength(1)
+      expect(mock.state.turns.at(-1).text).toContain("You used Amazon Quick's own tools")
+      expect(res.choices[0].finish_reason).toBe("tool_calls")
+      expect(res.choices[0].message.tool_calls[0].function.name).toBe("read_file")
+    } finally { mock.state.script = null }
+  })
+
   test("a failed follow-up keeps the first answer and discards its partial stream output", async () => {
     const h = { headers: { "x-aws-quick-conversation": "s17" } }
     const marker = '<client_tool_call>{"name":"read_file","arguments":{"path":"D:\\\\sop.md"}}</client_tool_call>'
