@@ -97,6 +97,56 @@ describe("bounded tool envelope repair", () => {
     expect(parseClientToolCalls(followed, both).replies).toEqual([])
   })
 
+  test("a valid unfinished draft followed by closing-tag filler recovers the rewritten call", () => {
+    const filler = "</parameter>}".repeat(150) + "</parameter>"
+    for (const draft of [
+      '{"name":"write_file","arguments":{"path":"draft.md","content":"first draft"}',
+      '{"name":"write_file","arguments":{"path":"draft.md","content":"first draft\\",\\"timeout\\":70}',
+    ]) {
+      const raw = `<client_tool_call>${draft}${filler}<client_tool_call>${json}</client_tool_call>`
+      const direct = parseClientToolCalls(raw, allowed)
+      expect(direct.text).toBe("")
+      expect(direct.replies).toHaveLength(1)
+      expect(direct.replies[0].name).toBe("write_file")
+      expect(JSON.parse(direct.replies[0].arguments)).toEqual(value.arguments)
+      for (const size of [1, 7, 31]) {
+        let shown = ""
+        const stream = new BridgeStream(allowed, (s) => { shown += s })
+        for (let at = 0; at < raw.length; at += size) stream.push(raw.slice(at, at + size))
+        const calls = stream.finish()
+        expect(calls).toHaveLength(1)
+        expect(JSON.parse(calls[0].arguments)).toEqual(value.arguments)
+        expect(shown).toBe("")
+      }
+      // Filler cannot hide ordinary prose or a marker inside an unfinished string
+      const prose = `<client_tool_call>${draft}</parameter>} trailing text <client_tool_call>${json}</client_tool_call>`
+      expect(parseClientToolCalls(prose, allowed).replies).toEqual([])
+    }
+  })
+
+  test("a valid unfinished draft containing nested arrays recovers the rewritten call", () => {
+    for (const draft of [
+      '{"name":"unfinished","arguments":{"items":[{}]},',
+      '{"name":"unfinished","arguments":{"items":[[]]},',
+      '{"name":"unfinished","arguments":{"items":[[],{}]},',
+    ]) {
+      const raw = `<client_tool_call>${draft}<client_tool_call>${json}</client_tool_call>`
+      const direct = parseClientToolCalls(raw, allowed)
+      expect(direct.text).toBe("")
+      expect(direct.replies).toHaveLength(1)
+      expect(JSON.parse(direct.replies[0].arguments)).toEqual(value.arguments)
+      for (const size of [1, 7, 31]) {
+        let shown = ""
+        const stream = new BridgeStream(allowed, (s) => { shown += s })
+        for (let at = 0; at < raw.length; at += size) stream.push(raw.slice(at, at + size))
+        const calls = stream.finish()
+        expect(calls).toHaveLength(1)
+        expect(JSON.parse(calls[0].arguments)).toEqual(value.arguments)
+        expect(shown).toBe("")
+      }
+    }
+  })
+
   test("unescaped quotes before ASCII punctuation follow a plausible JSON continuation", () => {
     for (const content of ['他说("hello"), 然后走了', 'He said "hello", then left', '字段("name")', '引用的"硬约束数字”，保留', '引用的"数字", 保留', 'say("hi"), done', '"ok")\n}', '24" monitor', '24" monitor </client_tool_call> is a literal marker', 'if (ok) {\n  return "done"\n}\nconsole.log(1)']) {
       const raw = '<client_tool_call>{"name":"write_file","arguments":{"path":"a.md","content":"' + content + '"}}</client_tool_call>'
@@ -162,6 +212,7 @@ describe("bounded tool envelope repair", () => {
       "我先检查一下代码，没有问题，可以结束了。",
       "我读一下文件，确认没有问题。",
       "下面是示例回复。\nLet me read the file.",
+      "Example reply:\nLet me read the file.",
       "示例回复：\nLet me read the file.\n实际任务已完成。",
       "示例：\nLet me read the file.",
       "Let me check the files. I have checked them and found no issues.",

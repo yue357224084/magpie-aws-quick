@@ -286,6 +286,35 @@ export async function compose(turn, { auth, cfg, session, thread, threadId, sign
   return { input, custom: instructed ? asked : thread?.custom ?? "", instructed }
 }
 
+const QUICK_READ_TOOL = /(?:file|attach|document|pdf|image|sheet|read|inspect|view|extract|open|load)/i
+const QUICK_WRITE_TOOL = /(?:write|save|edit|create|delete|remove|move|rename|upload|put|patch|replace|append|mkdir|shell|bash|run|exec|command)/i
+const QUICK_TARGET_KEYS = ["path", "file_path", "filePath", "file", "filename", "file_name", "uri", "url", "target"]
+
+function quickToolTarget(tool) {
+  let args = tool?.arguments
+  if (typeof args === "string") {
+    try { args = JSON.parse(args) } catch { return "" }
+  }
+  if (!args || typeof args !== "object") return ""
+  for (const key of QUICK_TARGET_KEYS) {
+    const value = args[key]
+    if (typeof value === "string" && value.trim()) return value.trim()
+  }
+  return ""
+}
+
+function sameAttachmentTarget(target, attachments) {
+  const norm = (p) => String(p ?? "").trim().replace(/\\/g, "/").replace(/\/+/g, "/")
+  const t = norm(target)
+  if (!t) return false
+  return attachments.some((a) => {
+    if (!a) return false
+    const path = norm(a.path)
+    const name = norm(a.name)
+    return (path && t === path) || (name && t === name) || (name && t === "/data/workspace/attached_files/" + name)
+  })
+}
+
 // What a continued thread is told on its next turn: how many turns ago it
 // was given its instructions, whether it answered tool results without a
 // call, and what was wrong with the arguments of the calls it made.
@@ -568,15 +597,21 @@ export async function chatCompletions({ body, auth, cfg, signal, conversation = 
       let heard = false
       let sawText = false
       let reasoning = ""
-      let usedQuickTool = false
-      const expectedQuickTool = (name) => {
-        const tool = String(name ?? "").trim()
-        if (turn.input.webSearch && /^web[_-]?search$/i.test(tool)) return true
-        if (composed.input.attachments?.length && /(?:file|attach|document|pdf|image|sheet|read|inspect|view|extract|open|load)/i.test(tool) && !/(?:write|save|edit|create|delete|remove|move|rename|upload|put|patch|replace|append|mkdir|shell|bash|run|exec|command)/i.test(tool)) return true
-        return false
+      const quickTools = new Map()
+      const expectedQuickTool = (tool) => {
+        const name = String(tool?.name ?? "").trim()
+        if (!name) return false
+        if (turn.input.webSearch && /^web[_-]?search$/i.test(name)) return true
+        const attachments = composed.input.attachments ?? []
+        return attachments.length > 0 && QUICK_READ_TOOL.test(name) && !QUICK_WRITE_TOOL.test(name) && sameAttachmentTarget(quickToolTarget(tool), attachments)
+      }
+      const rememberQuickTool = (event) => {
+        const key = String(event.id ?? event.name ?? "")
+        const prev = quickTools.get(key) ?? {}
+        quickTools.set(key, { ...prev, name: event.name ?? prev.name ?? "", arguments: event.arguments ?? prev.arguments ?? "{}" })
       }
       const listen = (event) => {
-        if (event?.type === "quick_tool" && !expectedQuickTool(event.name)) usedQuickTool = true
+        if (event?.type === "quick_tool") rememberQuickTool(event)
         if (event?.text) {
           heard = true
           if (event.type === "reasoning") reasoning += event.text
@@ -648,6 +683,7 @@ export async function chatCompletions({ body, auth, cfg, signal, conversation = 
         // Policy refusals are final: never resend them to a fresh thread.
         let res = await sendWithContinuation()
         checkReply(res)
+        const usedQuickTool = [...quickTools.values()].some((tool) => !expectedQuickTool(tool))
         // A bridged turn that used Quick's own tools or announced a local
         // action but wrote no client call is followed up once on the same
         // thread; a second miss is returned as it is (no loop).

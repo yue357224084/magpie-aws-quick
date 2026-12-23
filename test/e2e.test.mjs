@@ -938,10 +938,12 @@ describe("a conversation over several requests", () => {
   test("a file tool used to read an uploaded attachment is not followed up", async () => {
     const h = { headers: { "x-aws-quick-conversation": "s19" } }
     let sends = 0
-    mock.state.script = () => {
+    mock.state.script = (payload) => {
       sends++
+      const path = payload.attachments?.[0]?.path
       return [
         { type: "tool_start", payload: { tool_name: "read_file", tool_id: "q5", arguments: {} } },
+        { type: "tool_arguments", payload: { tool_name: "read_file", tool_id: "q5", arguments: { path } } },
         { type: "tool_result", payload: { tool_name: "read_file", tool_id: "q5", result: "summary", status: "success" } },
         { type: "text_delta", payload: { delta: "Summary of the attached file." } },
         { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} },
@@ -954,6 +956,32 @@ describe("a conversation over several requests", () => {
       expect(res.choices[0].message.content).toBe("Summary of the attached file.")
       expect(res.choices[0].message.tool_calls).toBeUndefined()
       expect(mock.state.turns.at(-1).attachments).toHaveLength(1)
+    } finally { mock.state.script = null }
+  })
+
+  test("a read of a workspace file is not exempt just because the request has an attachment", async () => {
+    const h = { headers: { "x-aws-quick-conversation": "s24" } }
+    const marker = '<client_tool_call>{"name":"read_file","arguments":{"path":"a.txt"}}</client_tool_call>'
+    let sends = 0
+    mock.state.script = () => {
+      sends++
+      return sends === 1
+        ? [
+            { type: "tool_start", payload: { tool_name: "read_file", tool_id: "q7", arguments: {} } },
+            { type: "tool_arguments", payload: { tool_name: "read_file", tool_id: "q7", arguments: { path: "/data/workspace/project/src/main.mjs" } } },
+            { type: "tool_result", payload: { tool_name: "read_file", tool_id: "q7", error: "No such file", status: "error" } },
+            { type: "text_delta", payload: { delta: "无法读取该工作区文件。" } },
+            { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} },
+          ]
+        : [{ type: "text_delta", payload: { delta: marker } }, { type: "message_complete", payload: {} }, { type: "turn_completed", payload: {} }]
+    }
+    try {
+      const res = await (await post({ model: "smart", tools, messages: [system, { role: "user", content: "检查本机代码 " + "x".repeat(70_000) }] }, h)).json()
+      expect(sends).toBe(2)
+      expect(mock.state.turns.at(-2).attachments).toHaveLength(1)
+      expect(mock.state.turns.at(-1).text).toContain("You used Amazon Quick's own tools")
+      expect(res.choices[0].finish_reason).toBe("tool_calls")
+      expect(res.choices[0].message.tool_calls[0].function.name).toBe("read_file")
     } finally { mock.state.script = null }
   })
 

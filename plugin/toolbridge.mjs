@@ -242,7 +242,7 @@ const PROMISES_EN_BARE = /^(?:okay|ok|sure|alright)[,.\s-]*\b(?:I(?:'ll| will| a
 const PROMISE_LENGTH = 500
 const PROMISE_BLOCK = /(?:^|\n)\s*(?:[-*•]|\d+[.)、]|#{1,6}\s)/
 const PROMISE_DONE = /(?:已经|已)(?:确认|完成|检查|查看|读取|修复|解决|发现|验证|核对|处理|通过|写入|修改)|(?:检查|查看|读取|修复|修改|确认|处理|执行|运行)了|已完成|(?:确认|检查)(?:过)?(?:了)?(?:没有问题|一切正常)(?![后然])|(?:没有问题|一切正常)(?=$)|可以结束了?|到此结束了?|\b(?:have|has|had|already|'ve)\s+(?:checked|read|reviewed|inspected|looked|examined|opened|ran|tested|searched|found|confirmed|verified|completed|finished)\b|\b(?:found|checked|verified|confirmed|completed|finished)\b[^.\n]*\b(?:no issues?|works?|done)\b/i
-const PROMISE_EXAMPLE = /^(?:(?:下面|以下)(?:是|为)?\s*)?(?:示例|例子|例如|引用|example|sample|quote|for example|e\.g\.|following)(?:回复|回答|内容|输出|reply|response)?(?:如下)?\s*[:：]?$/i
+const PROMISE_EXAMPLE = /^(?:(?:下面|以下)(?:是|为)?\s*)?(?:示例|例子|例如|引用|example|sample|quote|for example|e\.g\.|following)\s*(?:回复|回答|内容|输出|reply|response|answer)?(?:如下)?\s*[:：]?$/i
 const PROMISE_RES = [PROMISES_CN, PROMISES_CN_BARE, PROMISES_EN, PROMISES_EN_BARE].map((re) => new RegExp(re.source, re.flags.includes("g") ? re.flags : re.flags + "g"))
 
 function finalSentence(text) {
@@ -438,10 +438,31 @@ function repairedLeading(body) {
 // valid, still-open JSON draft (for example {"name":"unfinished",). Any
 // unescaped prose quote or embedded JSON example makes the draft invalid here,
 // so a marker inside an unfinished argument string is never exposed.
+const DRAFT_FILLER = /^(?:\s*<\/(?:parameter|invoke)>?\s*[}\]]?\s*)+$/
+const DRAFT_FILLER_OVERESCAPED = /^(?:\s*<\/(?:parameter|invoke)>?\s*[}\]]\s*){2,}\s*<\/(?:parameter|invoke)>?\s*$/
+
+// A model that double-escaped structural quotes writes `\",\"key\":\"value\"`.
+// Inside an unfinished draft string, accept `\"` as its closing quote only
+// when a JSON delimiter and a plausible continuation follow.
+function draftQuoteCloses(text, q) {
+  let j = q + 1
+  while (j < text.length && /\s/.test(text[j])) j++
+  if (j >= text.length) return true
+  const ch = text[j]
+  if (ch === "}" || ch === "]") return true
+  if (ch !== "," && ch !== ":") return false
+  let k = j + 1
+  while (k < text.length && /\s/.test(text[k])) k++
+  if (k >= text.length) return true
+  const next = text.slice(k)
+  return next[0] === '"' || next.startsWith('\\"') || next[0] === "{" || next[0] === "[" || /^-?\d/.test(next) || /^(?:true|false|null)(?![A-Za-z])/.test(next)
+}
+
 function openJsonDraftPrefix(text) {
   let i = 0
   let expect = "value"
   let saw = false
+  let overEscaped = false
   const stack = []
   const parseString = () => {
     if (text[i] !== '"') return false
@@ -450,6 +471,7 @@ function openJsonDraftPrefix(text) {
       const ch = text[i++]
       if (ch === "\\") {
         if (i >= text.length) return false
+        if (text[i] === '"' && draftQuoteCloses(text, i)) { i++; overEscaped = true; return true }
         i++
         continue
       }
@@ -466,6 +488,18 @@ function openJsonDraftPrefix(text) {
   while (i < text.length) {
     const ch = text[i]
     if (/\s/.test(ch)) { i++; continue }
+    // A model that gave up on a draft may pad it with a run of closing tags
+    // (`</parameter>}` repeated) before writing the call again. Only a valid
+    // still-open draft may skip such filler; anything else is data. A draft
+    // recovered from double-escaped quotes needs a longer degenerate run
+    // ending in a bare closing tag, so ordinary short filler stays rejected.
+    if (ch === "<") {
+      return (overEscaped ? DRAFT_FILLER_OVERESCAPED : DRAFT_FILLER).test(text.slice(i)) &&
+        saw && stack.length > 0 && (expect === "key" || expect === "value" || expect === "commaOrEnd")
+    }
+    // Over-escaped structural quotes may leave a stray backslash before the
+    // opening quote of a key or value.
+    if (ch === "\\" && text[i + 1] === '"' && (expect === "key" || expect === "value")) { i++; continue }
     if (expect === "key") {
       const top = stack.at(-1)
       if (ch === "}") {
@@ -500,6 +534,7 @@ function openJsonDraftPrefix(text) {
         continue
       }
       if (ch === "{" || ch === "[") {
+        if (stack.length) stack.at(-1).filled = true
         stack.push({ close: ch === "{" ? "}" : "]", filled: false })
         i++
         saw = true
