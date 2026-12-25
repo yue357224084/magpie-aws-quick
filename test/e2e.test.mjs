@@ -369,6 +369,46 @@ describe("chat", () => {
     }
   })
 
+  test("content-check sentences in error frames are content_filter errors, not upstream errors", async () => {
+    const phrase = "That content did not pass our automated check. Try asking again - a small rephrase usually helps."
+    for (const event of [
+      { type: "error", payload: { message: phrase } },
+      { type: "error", payload: { error: { message: "That content did not pass our automated check." } } },
+      { type: "error", message: "The model's content filter stopped this reply. Rephrase, or start a new chat." },
+      { type: "error", message: "The model\u2019s content filter stopped this reply. Rephrase, or start a new chat." },
+    ]) {
+      mock.state.script = () => [event]
+      try {
+        for (const stream of [false, true]) {
+          const before = mock.state.turns.length
+          const res = await post({ model: "smart", stream, messages: [{ role: "user", content: "synthetic content check" }] })
+          expect(res.status).toBe(400)
+          expect((await res.json()).error.type).toBe("content_filter")
+          expect(mock.state.turns.length - before).toBe(1)
+        }
+      } finally { mock.state.script = null }
+    }
+  })
+
+  test("a server turn_aborted after partial output is an error, not a successful finish", async () => {
+    mock.state.script = () => [{ type: "text_delta", payload: { delta: "half an ans" } }, { type: "turn_aborted", payload: {} }]
+    try {
+      const before = mock.state.turns.length
+      const whole = await post({ model: "smart", messages: [{ role: "user", content: "hello" }] })
+      expect(whole.status).toBe(502)
+      expect((await whole.json()).error.message).toContain("turn_aborted")
+      expect(mock.state.turns.length - before).toBe(1)
+
+      const streamed = await post({ model: "smart", stream: true, messages: [{ role: "user", content: "hello" }] })
+      expect(streamed.status).toBe(200)
+      const events = await sse(streamed)
+      expect(events.map((e) => e.choices?.[0]?.delta?.content ?? "").join("")).toBe("half an ans")
+      expect(events.some((e) => e.error?.message?.includes("turn_aborted"))).toBe(true)
+      expect(events.some((e) => e.choices?.[0]?.finish_reason)).toBe(false)
+      expect(mock.state.turns.length - before).toBe(2)
+    } finally { mock.state.script = null }
+  })
+
   test("a mid-turn reasoning-only server cutoff resumes once on the same thread; a long stall with no continuations fails as 422", async () => {
     let sends = 0
     const cutoff = [

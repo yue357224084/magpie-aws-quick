@@ -726,6 +726,56 @@ describe("fitting a message", () => {
     expect(out.input.prompt).toBe("a".repeat(20))
     expect(out.json).toBeGreaterThan(60_000)
   })
+
+  test("attachment metadata is counted when fitting the message", async () => {
+    const limit = 6000
+    const small = settings({ max_frame_bytes: limit })
+    const png = "data:image/png;base64," + Buffer.from("89504e470d0a1a0a", "hex").toString("base64")
+    const threadId = "00000000-0000-0000-0000-000000000000"
+    const session = _internal.upstream.sessionFromAuth({ idToken: "x", wsHost: "cell001.dp.appintegrations.us-east-1.prod.plato.ai.aws.dev", quickProvider: "social" }, small)
+    const content = (n) => [
+      { type: "text", text: "a".repeat(n) },
+      { type: "image_url", image_url: { url: png } },
+      { type: "image_url", image_url: { url: png } },
+      { type: "image_url", image_url: { url: png } },
+    ]
+    const promptFor = (n) => {
+      const found = []
+      return messages.promptBlocks([{ role: "user", content: content(n) }], { files: found }).join("\n\n")
+    }
+    const frameFor = (n) => {
+      const turn = prepare({ model: "smart", messages: [{ role: "user", content: content(n) }] }, small, "t")
+      return Buffer.byteLength(JSON.stringify(_internal.upstream.userMessage(session, small, { ...turn.input, threadId, resume: false, prompt: promptFor(n) })))
+    }
+    const n = limit - frameFor(0) - 200
+    expect(frameFor(n)).toBe(limit - 200)
+    let uploads = 0
+    const turn = prepare({ model: "smart", messages: [{ role: "user", content: content(n) }] }, small, "t")
+    const out = await _internal.compose(turn, {
+      auth: {},
+      cfg: small,
+      session,
+      thread: null,
+      threadId,
+      upload: async (_, file) => {
+        uploads++
+        return {
+          type: "image",
+          name: file.name,
+          size: 8,
+          mimeType: "image/png",
+          path: `/data/workspace/attached_files/${file.name}`,
+          attachmentId: `att-${uploads}`,
+          contentSha256: "0".repeat(64),
+        }
+      },
+    })
+    const message = _internal.upstream.userMessage(session, small, out.input)
+    expect(uploads).toBe(3)
+    expect(out.input.attachments).toHaveLength(3)
+    expect(Buffer.byteLength(JSON.stringify(message))).toBeLessThanOrEqual(limit)
+    expect(out.input.prompt).toContain("shortened to fit")
+  })
 })
 
 describe("the proxy of a chat WebSocket", () => {

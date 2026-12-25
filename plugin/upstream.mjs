@@ -209,9 +209,12 @@ function rawText(value) {
 
 function errorText(env) {
   const p = env.payload && typeof env.payload === "object" ? env.payload : {}
-  for (const s of [p.message, p.error, env.message, env.error, p.code, env.code, env.error_code]) if (typeof s === "string" && s.trim()) return s
+  for (const s of [p.message, p.error, p.error?.message, env.message, env.error, env.error?.message, p.code, env.code, env.error_code]) if (typeof s === "string" && s.trim()) return s
   return "unknown upstream error"
 }
+
+const CONTENT_REJECTION = /^(?:that content did not pass our automated check\b|the model's content filter stopped this reply\b)/i
+const isContentRejection = (text) => CONTENT_REJECTION.test(String(text ?? "").replace(/[\u2018\u2019]/g, "'").trim())
 
 const present = (v) => v !== undefined && v !== null
 
@@ -543,8 +546,14 @@ export function chat({ session, cfg, input, signal, onEvent }) {
           if (FAILURES.has(env.type)) {
             live = false
             const code = String(p.code ?? env.code ?? "")
-            if (code === "FrameTooLarge") return fail(new UpstreamError("too_large", errorText(env)))
-            return fail(new UpstreamError("upstream", `upstream ${env.type}: ${errorText(env)}`))
+            const detail = errorText(env)
+            if (isContentRejection(detail)) return fail(new UpstreamError("blocked", detail))
+            if (code === "FrameTooLarge") return fail(new UpstreamError("too_large", detail))
+            return fail(new UpstreamError("upstream", `upstream ${env.type}: ${detail}`))
+          }
+          if (env.type === "turn_aborted") {
+            live = false
+            return fail(new UpstreamError("aborted", "Quick turn_aborted"))
           }
           if (TERMINAL.has(env.type)) {
             live = false

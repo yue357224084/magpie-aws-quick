@@ -249,7 +249,21 @@ export async function compose(turn, { auth, cfg, session, thread, threadId, sign
   }
 
   const attachments = []
-  const attach = async (name, mimeType, bytes) => attachments.push(await upload(auth, { name, mimeType, bytes, threadId }, { signal }))
+  const attach = async (name, mimeType, bytes) => {
+    const entry = await upload(auth, { name, mimeType, bytes, threadId }, { signal })
+    attachments.push(entry)
+    // make every later fit check count this attachment's metadata too
+    input.attachments = attachments
+    return entry
+  }
+  const shorten = () => {
+    if (fits()) return
+    const set = () => ((input.prompt = blocks.join("\n\n")), fits())
+    for (let i = 0; i < blocks.length - 1 && !set(); i++) blocks[i] = middleCut(blocks[i], 1500)
+    while (blocks.length > 1 && !set()) blocks.shift()
+    if (!set()) blocks[0] = longestFit(blocks[0], (cut) => ((blocks[0] = cut), set()))
+    set()
+  }
   if (!fits() && cfg.attachments && !gateway) {
     // the newest message stays in the frame when it is short
     const last = blocks.length > 1 && blocks.at(-1).length <= 6000 ? blocks.at(-1) : ""
@@ -267,13 +281,7 @@ export async function compose(turn, { auth, cfg, session, thread, threadId, sign
       if (signal?.aborted) throw e
     }
   }
-  if (!fits()) {
-    const set = () => ((input.prompt = blocks.join("\n\n")), fits())
-    for (let i = 0; i < blocks.length - 1 && !set(); i++) blocks[i] = middleCut(blocks[i], 1500)
-    while (blocks.length > 1 && !set()) blocks.shift()
-    if (!set()) blocks[0] = longestFit(blocks[0], (cut) => ((blocks[0] = cut), set()))
-    set()
-  }
+  shorten()
   for (const file of found.slice(-10)) {
     try {
       await attach(file.name, file.mimeType, Buffer.from(file.base64, "base64"))
@@ -281,7 +289,7 @@ export async function compose(turn, { auth, cfg, session, thread, threadId, sign
       if (signal?.aborted) throw e
     }
   }
-  if (attachments.length) input.attachments = attachments
+  shorten()
   if (!fits()) throw new UpstreamError("too_large", `${size()} bytes after shortening, over ${limit}`)
   return { input, custom: instructed ? asked : thread?.custom ?? "", instructed }
 }
